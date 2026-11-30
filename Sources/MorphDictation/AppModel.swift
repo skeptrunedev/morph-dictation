@@ -54,10 +54,18 @@ enum NoticeKind { case information, copied, error }
     private enum PowerState { case awake, asleep }
     private var powerState = PowerState.awake
     private var feedbackID: UUID?
+    private var previewKey = ""
+    private var acknowledgedTranscription: TranscriptionSettings?
+    private var previews: [UUID: LivePreviewSession] = [:]
+    private var previewTasks: [UUID: Task<Void, Never>] = [:]
+    private var pendingPreviewTiming: [UUID: TimeInterval] = [:]
     private struct Record {
         var state: DictationState
         var mode: RecordingMode
         var down: TimeInterval
+        var transcription: TranscriptionSettings
+        var previewText = ""
+        var acceptsPreview = true
         var bytes = 0
     }
     var state: DictationState {
@@ -83,10 +91,21 @@ enum NoticeKind { case information, copied, error }
         if records.values.contains(where: { $0.state == .transcribing || $0.state == .inserting }) { return .transcribing }
         return .idle
     }
-    var overlayState: DictationState {
-        if state == .inserting, records.filter({ $0.value.state == .inserting }).keys.allSatisfy({ postedInsertions.contains($0) }) { return .idle }
-        return state
+    var overlayID: UUID? {
+        if let activeID { return activeID }
+        return records.filter { ($0.value.state == .transcribing || $0.value.state == .inserting) && !postedInsertions.contains($0.key) }
+            .min(by: { $0.value.down < $1.value.down })?.key
     }
+    var overlayState: DictationState {
+        if let temporaryMessage, noticeKind == .error { return .error(temporaryMessage) }
+        if let state = overlayID.flatMap({ records[$0]?.state }) { return state }
+        return temporaryMessage.map(DictationState.error) ?? .idle
+    }
+    var overlayPreview: String { overlayID.flatMap { records[$0]?.previewText } ?? "" }
+    var setupPreviewID: UUID? {
+        switch dictationFeedback { case .listening, .transcribing: return feedbackID; default: return nil }
+    }
+    var setupPreview: String { setupPreviewID.flatMap { records[$0]?.previewText } ?? "" }
     var keyTestStatus: String { keyCheck.message }
     var connectionStatus: String {
         if let connectionError { return connectionError }
@@ -158,10 +177,11 @@ enum NoticeKind { case information, copied, error }
         Task { await connect() }
     }
     func connect() async {
-        keyCheck = .checking; connectionError = nil
+        keyCheck = .checking; connectionError = nil; previewKey = ""
         do {
             guard let key = try KeychainStore.load() else { keySuffix = ""; keyCheck = .missing; return }
             keySuffix = String(key.suffix(4))
+            previewKey = key
             try await client.start(key: key, settings: settings.transcription)
         } catch {
             keyCheck = .failed(error.localizedDescription); connectionError = error.localizedDescription
@@ -188,12 +208,14 @@ enum NoticeKind { case information, copied, error }
     private func willSleep() {
         powerState = .asleep
         if let id = activeID {
+            cancelPreview(id, reason: "sleep")
             records.removeValue(forKey: id); activeID = nil
             updateFeedback(.message("Canceled because the Mac went to sleep."), for: id)
             log("dictation_canceled_for_sleep", ["dictation_id": id.uuidString])
             sleepCancellation = Task { await client.cancel(id: id) }
         }
         limitTask?.cancel(); hotkey.resetGesture(); hotkey.stop(); level = 0
+        for preview in previews.values { preview.close() }
         capture.suspend() // releases the input before returning from willSleep
     }
     private func didWake() {
@@ -214,6 +236,10 @@ enum NoticeKind { case information, copied, error }
                 capture.configure(uid: next.microphoneUID, keepReady: permissions.ready && hotkey.isRunning && next.keepMicrophoneReady && !paused && powerState == .awake)
             }
             if !next.historyEnabled { clearHistory() }
+            if previous.livePreview && !next.livePreview {
+                for id in Array(previews.keys) { cancelPreview(id, reason: "disabled") }
+                for id in Array(records.keys) { records[id]?.previewText = ""; finishPreviewTiming(id, reason: "disabled") }
+            }
             Task { do { try await client.updateSettings(next.transcription) } catch { notice(error.localizedDescription) } }
         } catch { notice(error.localizedDescription) }
     }
@@ -239,10 +265,11 @@ enum NoticeKind { case information, copied, error }
             guard !paused, !secureInput, powerState == .awake, permissions.ready, hotkey.isRunning, activeID == nil else { return }
             let id = UUID()
             var state = DictationState.idle; state.transition(.begin(mode))
-            records[id] = Record(state: state, mode: mode, down: time)
+            records[id] = Record(state: state, mode: mode, down: time, transcription: acknowledgedTranscription ?? settings.transcription)
             activeID = id; lastMessage = nil; temporaryMessage = nil
             feedbackID = id; dictationFeedback = .listening
             capture.start(id: id, down: time)
+            startPreview(id)
             if settings.sounds { NSSound(named: "Tink")?.play() }
             limitTask?.cancel()
             limitTask = Task { [weak self] in
@@ -259,6 +286,8 @@ enum NoticeKind { case information, copied, error }
             else { record.state.transition(.stop(hasAudio: true)) }
             records[id] = record; activeID = nil; limitTask?.cancel(); level = 0
             updateFeedback(record.state == .idle ? .message(action == .cancel ? "Canceled" : "Tap ignored") : .transcribing, for: id)
+            if record.state == .idle { cancelPreview(id, reason: "canceled") }
+            else { previews[id]?.endCapture(at: time) }
             capture.stop(id: id, up: time)
             if settings.sounds && action == .finish { NSSound(named: "Pop")?.play() }
         }
@@ -268,8 +297,8 @@ enum NoticeKind { case information, copied, error }
         case .began(let id, let down):
             // Retain canceled taps until ended so they still send clear. Sleep
             // removes its record, so delayed capture events cannot revive it.
-            guard records[id] != nil else { return }
-            await client.begin(id: id, at: down)
+            guard let record = records[id] else { return }
+            await client.begin(id: id, at: down, settings: record.transcription)
         case .startup(let id, let milliseconds):
             log("microphone_start", ["dictation_id": id.uuidString, "milliseconds": String(format: "%.1f", milliseconds)])
             if milliseconds > 150, activeID == id {
@@ -285,6 +314,7 @@ enum NoticeKind { case information, copied, error }
             guard let record = records[id], record.state != .idle else { return }
             records[id]?.bytes += data.count
             if activeID == id { self.level = level }
+            previews[id]?.append(data)
             await client.append(id: id, pcm: data)
         case .ended(let id, let up):
             guard var record = records[id] else { await client.cancel(id: id); return }
@@ -295,11 +325,16 @@ enum NoticeKind { case information, copied, error }
                 updateFeedback(.transcribing, for: id)
             }
             if record.state == .idle || record.bytes == 0 {
+                cancelPreview(id, reason: record.state == .idle ? "canceled" : "no_audio")
                 await client.cancel(id: id); records.removeValue(forKey: id)
                 if record.state != .idle { updateFeedback(.message("No speech"), for: id); notice("No speech", kind: .information) }
-            } else { await client.finish(id: id, at: up) }
+            } else {
+                previews[id]?.finish(at: up)
+                await client.finish(id: id, at: up)
+            }
         case .error(let id, let error):
             if let id {
+                cancelPreview(id, reason: "capture_failed")
                 await client.cancel(id: id)
                 records[id]?.state.transition(.fail(error.userMessage))
                 if activeID == id { activeID = nil; limitTask?.cancel(); hotkey.resetGesture(); capture.stop(id: id, up: ProcessInfo.processInfo.systemUptime) }
@@ -314,6 +349,7 @@ enum NoticeKind { case information, copied, error }
         switch event {
         case .connection(let state):
             connection = state
+            switch state { case .disconnected, .connecting, .blocked: acknowledgedTranscription = nil; default: break }
             if state == .ready {
                 keyCheck = .passed; connectionError = nil
                 if let id = activeID { updateFeedback(.listening, for: id) }
@@ -324,12 +360,14 @@ enum NoticeKind { case information, copied, error }
             if case .blocked(let error) = state {
                 keyCheck = .failed(error.localizedDescription); connectionError = error.localizedDescription
             }
+        case .settingsApplied(let settings): acknowledgedTranscription = settings
         case .log(let type, let fields): log(type, fields)
         case .delta: break // Deltas are never inserted.
         case .result(let result):
             insertionQueue.append(result)
             drainInsertions()
         case .failed(let id, let error):
+            cancelPreview(id, reason: "dictation_failed")
             if activeID == id { activeID = nil; limitTask?.cancel(); hotkey.resetGesture(); capture.stop(id: id, up: ProcessInfo.processInfo.systemUptime) }
             records[id]?.state.transition(.fail(error.userMessage)); records.removeValue(forKey: id)
             updateFeedback(.message(error.localizedDescription), for: id)
@@ -350,6 +388,7 @@ enum NoticeKind { case information, copied, error }
                 var result = insertionQueue.removeFirst()
                 let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if text.isEmpty {
+                    finishPreviewTiming(result.id, reason: "no_text_shown")
                     records[result.id]?.state.transition(.noSpeech); records.removeValue(forKey: result.id)
                     updateFeedback(.message("No speech"), for: result.id)
                     notice("No speech", kind: .information); logTiming(result.timing); continue
@@ -360,6 +399,8 @@ enum NoticeKind { case information, copied, error }
                 if settings.historyEnabled { history.insert(entry, at: 0); history = Array(history.prefix(50)); persistHistory() }
                 let releasedAt = result.timing.up, insertedID = result.id
                 let outcome = await inserter.insert(text, trailingSpace: settings.trailingSpace) { [self] posted in
+                    self.finishPreviewTiming(insertedID, reason: "no_text_shown")
+                    if self.noticeKind == .information { self.temporaryMessage = nil }
                     self.postedInsertions.insert(insertedID)
                     if let up = releasedAt { self.lastLatency = (posted - up) * 1000 }
                     self.updateFeedback(.inserted(releasedAt.map { (posted - $0) * 1000 }), for: insertedID)
@@ -380,6 +421,7 @@ enum NoticeKind { case information, copied, error }
                     notice(message)
                 case .empty: updateFeedback(.message("No speech"), for: result.id); notice("No speech", kind: .information)
                 }
+                finishPreviewTiming(result.id, reason: "no_text_shown")
                 records[result.id]?.state.transition(.inserted); records.removeValue(forKey: result.id); postedInsertions.remove(result.id)
                 logTiming(result.timing)
                 if settings.debugTranscripts { log("transcript", ["text": text]) }
@@ -389,6 +431,45 @@ enum NoticeKind { case information, copied, error }
     }
     private func updateFeedback(_ feedback: DictationFeedback, for id: UUID? = nil) {
         if id == nil || id == feedbackID { dictationFeedback = feedback }
+    }
+    private func startPreview(_ id: UUID) {
+        guard let record = records[id] else { return }
+        guard settings.livePreview else { log("preview_latency", ["dictation_id": id.uuidString, "result": "off"]); return }
+        pendingPreviewTiming[id] = record.down
+        let preview = LivePreviewSession(key: previewKey, language: record.transcription.language)
+        previews[id] = preview
+        previewTasks[id] = Task { [weak self, events = preview.events] in
+            for await event in events {
+                guard let self else { return }
+                switch event {
+                case .delta(let text):
+                    guard self.settings.livePreview, let record = self.records[id], record.state != .idle,
+                          record.acceptsPreview, !self.postedInsertions.contains(id) else { continue }
+                    self.records[id]?.previewText += text
+                case .unavailable(let error):
+                    self.records[id]?.previewText = ""
+                    self.finishPreviewTiming(id, reason: "unavailable")
+                    self.log("preview_unavailable", ["dictation_id": id.uuidString, "error_code": error.code, "error_type": error.type])
+                case .closed(let reason): self.log("preview_closed", ["dictation_id": id.uuidString, "reason": reason])
+                case .log(let type, var fields): fields["dictation_id"] = id.uuidString; self.log(type, fields)
+                }
+            }
+            self?.previews.removeValue(forKey: id)
+            self?.previewTasks.removeValue(forKey: id)
+        }
+    }
+    private func cancelPreview(_ id: UUID, reason: String) {
+        previews[id]?.cancel(); records[id]?.previewText = ""; records[id]?.acceptsPreview = false
+        finishPreviewTiming(id, reason: reason)
+    }
+    /// Called after glyphs are drawn in either display, not merely received.
+    func previewDidDisplay(_ id: UUID) {
+        guard let down = pendingPreviewTiming.removeValue(forKey: id) else { return }
+        log("preview_latency", ["dictation_id": id.uuidString, "down_to_first_preview_ms": String(format: "%.1f", (ProcessInfo.processInfo.systemUptime - down) * 1000)])
+    }
+    private func finishPreviewTiming(_ id: UUID, reason: String) {
+        guard pendingPreviewTiming.removeValue(forKey: id) != nil else { return }
+        log("preview_latency", ["dictation_id": id.uuidString, "result": reason])
     }
     func clearHistory() { history = []; persistHistory() }
     private func persistHistory() {
@@ -428,6 +509,9 @@ enum NoticeKind { case information, copied, error }
     }
     func shutdown() {
         hotkey.stop(); capture.shutdown(); limitTask?.cancel()
+        for id in Array(pendingPreviewTiming.keys) { finishPreviewTiming(id, reason: "shutdown") }
+        for preview in previews.values { preview.close() }
+        previewKey = ""
         audioTask?.cancel(); clientTask?.cancel(); noticeTask?.cancel()
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
         if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }

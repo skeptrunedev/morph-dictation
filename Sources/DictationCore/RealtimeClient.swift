@@ -13,6 +13,7 @@ public struct TranscriptResult: Sendable {
 }
 public enum ClientEvent: Sendable {
     case connection(ConnectionState)
+    case settingsApplied(TranscriptionSettings)
     case delta(UUID, String)
     case result(TranscriptResult)
     case failed(UUID, DictationError)
@@ -117,9 +118,9 @@ public actor RealtimeClient {
         guard lastPath != nil else { return }
         await reconnectNow()
     }
-    public func begin(id: UUID, at time: TimeInterval) {
+    public func begin(id: UUID, at time: TimeInterval, settings: TranscriptionSettings? = nil) {
         guard jobs[id] == nil else { return }
-        jobs[id] = Job(id: id, settings: applied ?? desired, timing: DictationTiming(down: time))
+        jobs[id] = Job(id: id, settings: settings ?? applied ?? desired, timing: DictationTiming(down: time))
         order.append(id)
     }
     public func append(id: UUID, pcm: Data) async {
@@ -367,6 +368,7 @@ public actor RealtimeClient {
             do { try await configure(desired) } catch { await disconnected(message: "Session setup failed.") }
         case "session.updated":
             applied = configuring ?? desired; configuring = nil
+            if let applied { emit(.settingsApplied(applied)) }
             wireActions = wireActions.filter { if case .configure = $0.value { return false }; return true }
             deadlineTask?.cancel(); deadlineTask = nil
             setState(.ready); reconnectAttempt = 0; startPings()

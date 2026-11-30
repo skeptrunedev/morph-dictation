@@ -38,8 +38,25 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var trailingSpace = true
     public var historyEnabled = true
     public var keepMicrophoneReady = false
+    public var livePreview = true
     public var debugTranscripts = false
     public init() {}
+    private enum CodingKeys: String, CodingKey {
+        case transcription, hotkey, mode, microphoneUID, sounds, trailingSpace, historyEnabled, keepMicrophoneReady, livePreview, debugTranscripts
+    }
+    public init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        transcription = try values.decode(TranscriptionSettings.self, forKey: .transcription)
+        hotkey = try values.decode(Hotkey.self, forKey: .hotkey)
+        mode = try values.decode(HotkeyMode.self, forKey: .mode)
+        microphoneUID = try values.decodeIfPresent(String.self, forKey: .microphoneUID)
+        sounds = try values.decode(Bool.self, forKey: .sounds)
+        trailingSpace = try values.decode(Bool.self, forKey: .trailingSpace)
+        historyEnabled = try values.decode(Bool.self, forKey: .historyEnabled)
+        keepMicrophoneReady = try values.decode(Bool.self, forKey: .keepMicrophoneReady)
+        livePreview = try values.decodeIfPresent(Bool.self, forKey: .livePreview) ?? true
+        debugTranscripts = try values.decode(Bool.self, forKey: .debugTranscripts)
+    }
 }
 
 public struct DictationError: Error, LocalizedError, Equatable, Sendable {

@@ -1,5 +1,13 @@
 # Validation — 2026-11-30
 
+**Live preview revision**
+
+The release build includes the per-dictation live-preview client, its independent PCM queue, the two-line overlay/setup displays, default-on settings migration, first-draw latency logging, and the dual-socket smoke command. It builds successfully with the same release command below. No installation, launch, quit, permission change, live API call, or real-device check was performed for this revision.
+
+Source review confirms: only the final client's results enter insertion; preview configuration contains no style/keyterms/prompt; unsupported live languages omit language; PCM queues before acknowledgement; key-up sets a one-second close deadline before capture drains; cancellation clears; failures do not retry or trigger a diagnostic upgrade. The two displays report the first actual glyph draw. Preview-off skips session creation, and existing settings decode with preview on without resetting other preferences.
+
+The updated smoke test has not been run. Run `./scripts/smoke.sh` to exercise both real sockets and see incremental preview output followed by the final transcript and commit latency; `./scripts/smoke.sh --no-live-preview` exercises final dictation alone. GUI layout, live API behavior/capacity, rendered timing, cancellation, overlap, and worker-slot release still require the manual checks in the README. Historical API measurements below predate live preview and do not validate it.
+
 **Setup editor wrapping follow-up**
 
 The setup editor previously started at a fixed 560-point width inside an initially zero-sized scroll view. Its flexible-width autoresizing mask did not enforce equality with the visible clip width, and the text container tracked that incorrect document width. The scroll view now sets the document width from its actual clip bounds after tiling, including on resize and scrollbar changes. Text wraps inside 10-point side insets, grows vertically, and cannot scroll horizontally, including caret autoscroll.
@@ -46,7 +54,7 @@ cd /Users/skeptrune/morph-dictation/repository
 ./scripts/smoke.sh
 ```
 
-The launch check builds and installs via temporary staging, opens the installed copy, observes process survival and crash reports for 10 seconds, and requests a normal quit. It does not click permission buttons or grant access; automatic stale-build recovery can request Accessibility when its conditions apply. The real-API smoke test streams synthetic speech through the production converter, chunker, and client, then prints the transcript and latency. Neither was run during this change, as requested.
+The launch check builds and installs via temporary staging, opens the installed copy, observes process survival and crash reports for 10 seconds, and requests a normal quit. It does not click permission buttons or grant access; automatic stale-build recovery can request Accessibility when its conditions apply. The real-API smoke test streams synthetic speech through the production converter/chunker and both clients, prints live preview as it arrives, then prints the final transcript and latency. Neither was run during this change, as requested.
 
 Next, open the installed app and complete setup. Verify the key result, live Microphone and Accessibility states, the configured-hotkey instruction, and a real dictation into the focused box. Confirm Listening → Transcribing → Inserted with latency, restored clipboard contents, and that the overlay never steals focus. Check the exact error using an invalid key, then restore a valid one. Before successful insertion, relaunch should reopen setup; after success, launch should stay in the menu bar and **Open Morph Dictation** should still reveal setup.
 

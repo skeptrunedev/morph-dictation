@@ -11,7 +11,7 @@ final class PassivePanel: NSPanel {
     private let panel: PassivePanel
     private var observation: AnyCancellable?
     init(model: AppModel) {
-        panel = PassivePanel(contentRect: NSRect(x: 0, y: 0, width: 390, height: 84), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        panel = PassivePanel(contentRect: NSRect(x: 0, y: 0, width: 520, height: 84), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.level = .statusBar
         panel.ignoresMouseEvents = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
@@ -45,10 +45,22 @@ private struct PillView: View {
                             .frame(width: 3, height: max(4, min(28, model.level * 180 * (0.6 + Double(index % 5) / 5))))
                     }
                 }.frame(height: 28).animation(.easeOut(duration: 0.08), value: model.level)
-                Text(model.connection == .ready ? "Listening" : "Listening offline").font(.system(size: 12, weight: .medium))
+                if model.overlayPreview.isEmpty {
+                    Text(model.connection == .ready ? "Listening" : "Listening offline").font(.system(size: 12, weight: .medium))
+                } else {
+                    LivePreviewText(text: model.overlayPreview, color: .white, didDraw: { [id = model.overlayID] in
+                        if let id { model.previewDidDisplay(id) }
+                    }).frame(width: 300, height: 36)
+                }
             case .transcribing, .inserting:
                 ProgressView().controlSize(.small)
-                Text(model.connection == .ready ? "Transcribing…" : "Waiting for connection…").font(.system(size: 13, weight: .medium))
+                if model.overlayPreview.isEmpty {
+                    Text(model.connection == .ready ? "Transcribing…" : "Waiting for connection…").font(.system(size: 13, weight: .medium))
+                } else {
+                    LivePreviewText(text: model.overlayPreview, color: .white, didDraw: { [id = model.overlayID] in
+                        if let id { model.previewDidDisplay(id) }
+                    }).frame(width: 360, height: 36)
+                }
             case .error(let message):
                 Image(systemName: message == "No speech" ? "waveform" : "info.circle").foregroundStyle(Color.mint)
                 Text(message).font(.system(size: 12, weight: .medium)).lineLimit(3)

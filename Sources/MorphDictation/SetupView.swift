@@ -72,6 +72,11 @@ struct SetupView: View {
                     DictationTextBox().frame(height: 110)
                     Text(model.dictationFeedback.message).font(.callout.weight(.medium))
                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    if !model.setupPreview.isEmpty {
+                        LivePreviewText(text: model.setupPreview, didDraw: { [id = model.setupPreviewID] in
+                            if let id { model.previewDidDisplay(id) }
+                        }).frame(height: 36)
+                    }
                 }
                 HStack(alignment: .top, spacing: 8) {
                     Image(systemName: model.connection == .ready ? "network" : "wifi.slash")
