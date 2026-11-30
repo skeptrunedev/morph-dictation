@@ -1,5 +1,11 @@
 # Validation — 2026-11-30
 
+**Setup editor wrapping follow-up**
+
+The setup editor previously started at a fixed 560-point width inside an initially zero-sized scroll view. Its flexible-width autoresizing mask did not enforce equality with the visible clip width, and the text container tracked that incorrect document width. The scroll view now sets the document width from its actual clip bounds after tiling, including on resize and scrollbar changes. Text wraps inside 10-point side insets, grows vertically, and cannot scroll horizontally, including caret autoscroll.
+
+The release build and `git diff --check` pass. No app was installed, launched, or quit. After installing, verify long dictation in the setup box, narrow/wide window resizing, vertical scrolling, and horizontal trackpad gestures: both margins should remain visible, with no lost or overwritten text.
+
 The paste, hotkey, permission-recovery, and microphone revision is built in `/Users/skeptrune/morph-dictation/repository`. The release products are `MorphDictation` and `dictation-smoke`. No installation, GUI launch, quit, permission request, live microphone capture, or key posting was performed during this change. The user's installed app and running processes were left untouched.
 
 **Build verification**

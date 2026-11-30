@@ -113,25 +113,62 @@ struct SetupView: View {
 /// can change this text, exactly as in a focused editor in any other app.
 private struct DictationTextBox: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSScrollView()
+        let scroll = DictationScrollView()
+        scroll.contentView = VerticalClipView()
         scroll.borderType = .bezelBorder; scroll.hasVerticalScroller = true
-        let editor = NSTextView(frame: NSRect(x: 0, y: 0, width: 560, height: 110))
+        scroll.hasHorizontalScroller = false; scroll.horizontalScrollElasticity = .none
+        scroll.automaticallyAdjustsContentInsets = false
+        let editor = NSTextView(frame: .zero)
         editor.isEditable = true; editor.isSelectable = true; editor.isRichText = false
         editor.importsGraphics = false; editor.allowsUndo = true
         editor.isAutomaticTextReplacementEnabled = false; editor.isAutomaticSpellingCorrectionEnabled = false
         editor.font = .systemFont(ofSize: 15)
         editor.textContainerInset = NSSize(width: 10, height: 10)
         editor.isVerticallyResizable = true; editor.isHorizontallyResizable = false
-        editor.autoresizingMask = [.width]
-        editor.minSize = NSSize(width: 0, height: 110)
+        // The scroll view owns width explicitly; a flexible-width mask would
+        // preserve the initial document/viewport width difference during resize.
+        editor.autoresizingMask = []
+        editor.minSize = .zero
         editor.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        editor.textContainer?.containerSize = NSSize(width: 560, height: CGFloat.greatestFiniteMagnitude)
+        editor.textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
         editor.textContainer?.widthTracksTextView = true
+        editor.textContainer?.heightTracksTextView = false
+        editor.textContainer?.lineFragmentPadding = 0 // textContainerInset owns both margins
+        editor.textContainer?.lineBreakMode = .byWordWrapping
         editor.setAccessibilityLabel("Try dictation here")
         scroll.documentView = editor
+        scroll.tile()
         return scroll
     }
     func updateNSView(_ nsView: NSScrollView, context: Context) {
         // Status/permission updates must not replace the text or steal focus.
+    }
+}
+
+private final class DictationScrollView: NSScrollView {
+    override func tile() {
+        super.tile()
+        guard let editor = documentView as? NSTextView else { return }
+        // Use the actual clip width, after borders and any non-overlay scroller
+        // are laid out. SwiftUI can assign the first nonzero size after creation.
+        let viewport = contentView.bounds.size
+        guard viewport.width > 0, viewport.height > 0 else { return }
+        guard editor.frame.width != viewport.width || editor.minSize.height != viewport.height else { return }
+        editor.minSize = NSSize(width: 0, height: viewport.height)
+        editor.maxSize = NSSize(width: viewport.width, height: CGFloat.greatestFiniteMagnitude)
+        editor.setFrameSize(NSSize(width: viewport.width, height: max(editor.frame.height, viewport.height)))
+        // widthTracksTextView subtracts textContainerInset on both sides.
+        // Reflow may change the document height; only that axis can grow.
+        editor.sizeToFit()
+    }
+}
+
+private final class VerticalClipView: NSClipView {
+    override func constrainBoundsRect(_ proposedBounds: NSRect) -> NSRect {
+        var bounds = super.constrainBoundsRect(proposedBounds)
+        // Hiding a horizontal scroller alone does not prevent caret/trackpad
+        // autoscroll from shifting the document and clipping the left margin.
+        bounds.origin.x = 0
+        return bounds
     }
 }
