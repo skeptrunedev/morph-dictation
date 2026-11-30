@@ -2,6 +2,16 @@ import Foundation
 import DictationCore
 import DictationMac
 
+private actor SmokeLiveText {
+    private var text = ""
+    private var accepting = true
+    func append(_ delta: String) -> String? {
+        guard accepting else { return nil }
+        text += delta; return text
+    }
+    @discardableResult func freeze() -> String { accepting = false; return text }
+}
+
 @main struct Smoke {
     static func main() async {
         do { try await run() } catch {
@@ -17,7 +27,7 @@ import DictationMac
             print("API key stored in Keychain."); return
         }
         guard let path = arguments.first, !path.hasPrefix("--") else {
-            throw DictationError.local("Usage: dictation-smoke <speech.wav> [--key-stdin] [--no-live-preview]", code: "usage")
+            throw DictationError.local("Usage: dictation-smoke <speech.wav> [--key-stdin] [--no-type-as-i-talk]", code: "usage")
         }
         let key: String
         if arguments.contains("--key-stdin") {
@@ -28,11 +38,12 @@ import DictationMac
         guard !pcm.isEmpty else { throw DictationError.local("WAV contains no audio.", code: "empty_wav") }
         let client = RealtimeClient(monitorNetwork: false)
         let id = UUID()
+        let liveText = SmokeLiveText()
         let (ready, readySignal) = AsyncStream<Void>.makeStream()
         let resultTask = Task { () throws -> TranscriptResult in
             for await event in client.events {
                 switch event {
-                case .result(let result): return result
+                case .result(let result): await liveText.freeze(); return result
                 case .failed(_, let error): readySignal.finish(); throw error
                 case .error(let error): readySignal.finish(); throw error
                 case .connection(let state):
@@ -53,19 +64,19 @@ import DictationMac
         var readiness = ready.makeAsyncIterator()
         guard await readiness.next() != nil else { _ = try await resultTask.value; return }
         let down = ProcessInfo.processInfo.systemUptime
-        let preview = arguments.contains("--no-live-preview") ? nil : LivePreviewSession(key: key, language: "en")
+        let preview = arguments.contains("--no-type-as-i-talk") || arguments.contains("--no-live-preview") ? nil : LivePreviewSession(key: key, language: "en")
         let previewTask = Task {
-            guard let preview else { print("Live preview: off"); return }
-            var text = "", firstTextAt: TimeInterval?
+            guard let preview else { print("Type as I talk: off"); return }
+            var firstTextAt: TimeInterval?
             for await event in preview.events {
                 switch event {
                 case .delta(let delta):
-                    text += delta
-                    print("Preview: \(text)"); fflush(stdout)
+                    guard let text = await liveText.append(delta) else { continue }
+                    print("Live: \(text)"); fflush(stdout)
                     if firstTextAt == nil, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         let shown = ProcessInfo.processInfo.systemUptime
                         firstTextAt = shown
-                        print(String(format: "down_to_first_preview_ms: %.1f", (shown - down) * 1000))
+                        print(String(format: "down_to_first_live_delta_ms: %.1f (CLI reception, no keyboard events)", (shown - down) * 1000))
                     }
                 case .unavailable(let error):
                     print("Live preview unavailable (\(error.code)): \(error.localizedDescription). Final dictation continues.")
@@ -101,6 +112,9 @@ import DictationMac
         await previewTask.value
         timeout.cancel()
         print("Transcript: \(result.text)")
+        let live = await liveText.freeze()
+        let swap = LiveTextSwap(live: live, final: result.text, trailingSpace: true)
+        print("Swap (Characters, trailing space on): kept=\(swap.kept), deleted=\(swap.deleted), typed=\(swap.typed)\(live.isEmpty ? " — no live text; app would use final paste" : "")")
         for (name, value) in result.timing.measurements.sorted(by: { $0.key < $1.key }) { print(String(format: "%@: %.1f", name, value)) }
         guard !result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw DictationError.local("The generated speech returned an empty transcript.", code: "empty_transcript") }
     }

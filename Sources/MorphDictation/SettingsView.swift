@@ -47,8 +47,8 @@ struct SettingsView: View {
                 }.formStyle(.grouped).tabItem { Label("General", systemImage: "gearshape") }
                 Form {
                     Section("Transcription") {
-                        Toggle("Live preview", isOn: $form.draft.livePreview)
-                        Text("Show words while you talk. Adds $0.198 per audio hour (about $0.38 total). Turning it off stops the current preview; turning it on applies to the next dictation.").font(.caption).foregroundStyle(.secondary)
+                        Toggle("Type as I talk", isOn: $form.draft.livePreview)
+                        Text("Type live words in the focused input, then replace them with the final transcript. Adds $0.198 per audio hour (about $0.38 total). Turning it off stops live typing; turning it on applies to the next dictation. Inputs that cannot be safely tracked use final paste.").font(.caption).foregroundStyle(.secondary)
                         Picker("Language", selection: Binding(get: { form.draft.transcription.language ?? "" }, set: { form.draft.transcription.language = $0.isEmpty ? nil : $0 })) {
                             Text("Auto-detect").tag("")
                             ForEach(TranscriptionSettings.languages, id: \.self) { code in

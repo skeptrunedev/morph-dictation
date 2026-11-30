@@ -17,6 +17,7 @@ enum KeyCheck: Equatable {
 
 enum DictationFeedback {
     case idle, listening, transcribing, inserted(Double?), message(String)
+    var showsSetupStatus: Bool { if case .listening = self { return false }; return true }
     var message: String {
         switch self {
         case .idle: return "Click in the box, then try a dictation."

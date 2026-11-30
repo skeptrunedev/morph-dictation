@@ -63,6 +63,7 @@ public enum PastePostingResult { case posted, copied(String) }
             return .copied("Copied. Press Cmd+V to paste.")
         }
         down.flags = .maskCommand; up.flags = .maskCommand
+        PostedKeyboardEvent.mark(down); PostedKeyboardEvent.mark(up)
         down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
         return .posted
     }

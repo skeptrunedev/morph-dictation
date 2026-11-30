@@ -74,12 +74,9 @@ struct SetupView: View {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Try a dictation").font(.headline)
                     DictationTextBox().frame(height: 110)
-                    Text(model.dictationFeedback.message).font(.callout.weight(.medium))
-                        .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                    if !model.setupPreview.isEmpty {
-                        LivePreviewText(text: model.setupPreview, didDraw: { [id = model.setupPreviewID] in
-                            if let id { model.previewDidDisplay(id) }
-                        }).frame(height: 36)
+                    if model.dictationFeedback.showsSetupStatus {
+                        Text(model.dictationFeedback.message).font(.callout.weight(.medium))
+                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 HStack(alignment: .top, spacing: 8) {

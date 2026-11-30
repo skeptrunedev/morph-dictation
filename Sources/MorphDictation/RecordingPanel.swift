@@ -45,25 +45,11 @@ private struct PillView: View {
                             .frame(width: 3, height: max(4, min(28, model.level * 180 * (0.6 + Double(index % 5) / 5))))
                     }
                 }.frame(height: 28).animation(.easeOut(duration: 0.08), value: model.level)
-                if model.overlayPreview.isEmpty {
-                    Text(model.connection == .ready ? "Listening" : "Listening offline").font(.system(size: 12, weight: .medium))
-                } else {
-                    LivePreviewText(text: model.overlayPreview, color: .white, didDraw: { [id = model.overlayID] in
-                        if let id { model.previewDidDisplay(id) }
-                    }).frame(width: 300, height: 36)
-                }
             case .transcribing, .inserting:
                 ProgressView().controlSize(.small)
-                if model.overlayPreview.isEmpty {
-                    Text(model.connection == .ready ? "Transcribing…" : "Waiting for connection…").font(.system(size: 13, weight: .medium))
-                } else {
-                    LivePreviewText(text: model.overlayPreview, color: .white, didDraw: { [id = model.overlayID] in
-                        if let id { model.previewDidDisplay(id) }
-                    }).frame(width: 360, height: 36)
-                }
             case .error(let message):
-                Image(systemName: message == "No speech" ? "waveform" : "info.circle").foregroundStyle(Color.mint)
-                Text(message).font(.system(size: 12, weight: .medium)).lineLimit(3)
+                Image(systemName: model.overlayCopied ? "checkmark" : (message == "No speech" ? "waveform" : "info.circle")).foregroundStyle(Color.mint)
+                if model.overlayCopied { Text("Copied").font(.system(size: 12, weight: .medium)) }
             case .idle: EmptyView()
             }
         }

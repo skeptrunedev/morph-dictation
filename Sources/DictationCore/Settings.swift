@@ -38,7 +38,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var trailingSpace = true
     public var historyEnabled = true
     public var keepMicrophoneReady = false
-    public var livePreview = true
+    public var livePreview = true // persisted legacy key for the "Type as I talk" preference
     public var debugTranscripts = false
     public init() {}
     private enum CodingKeys: String, CodingKey {

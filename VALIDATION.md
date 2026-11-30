@@ -1,5 +1,22 @@
 # Validation — 2026-11-30
 
+**Type as I talk revision**
+
+The release build succeeds with the command documented below; the only link warnings are the existing optional Command Line Tools search paths. No app was installed, assembled, launched, or quit. No permission request, Keychain access, keyboard event, clipboard operation, microphone capture, or real-API smoke/launch check was performed. The following older sections record prior revisions; the display-only preview behavior is superseded by this revision.
+
+Implementation review:
+
+- Both socket implementations and their audio/lifecycle behavior are unchanged. Live deltas now feed an ordered editing coordinator. Final-model deltas remain unused. A final result immediately seals its turn, discarding queued and late live text, even while an earlier insertion is pending.
+- Unicode and Delete events use a private source, explicitly empty modifier flags, HID posting, and a shared user-data tag. Fallback Cmd+V is also tagged. Both global and local monitors ignore tagged events. The Unicode chunker measures UTF-16 units and preserves complete Characters; a single Character larger than 20 units explicitly rejects live posting.
+- Live admission requires a verifiable collapsed caret and editable input. The coordinator tracks process/element, exact text, and selection, checks them before every edit, and confirms the expected change afterward. It reads the native setup text view without modifying it and uses AX reads/focus observation in external apps. External text/focus queries run on a dedicated queue; final/cancel/disable and interruption state are rechecked after those awaits before posting. Unsupported/unverifiable inputs fall back before any live event. Uncertain delivery after posting never triggers an automatic full paste that could duplicate text.
+- Final correction and cancellation share the Character-based ownership path. The final swap keeps the longest common prefix of live and trimmed final text, deletes each remaining live Character, then sends the final suffix and optional space. Accepted input from another key, a click/caret move, focus changes, permission/Secure Input changes, or a text mismatch permanently stops further edits for that turn. Its final is copied with recovery/history retained. An Esc cancellation can delete its own turn without interrupting it; a short hotkey-only tap on a newer turn does not interrupt the older turn's editing.
+- A live failure/disable keeps the already typed fragment for final reconciliation. With no live events, the existing guarded clipboard paste is used. Earlier turns retain the editing lane through swap, cancellation, or the complete fallback paste transaction. Microphone and socket processing never await this lane. Final text enters History before correction begins.
+- The pill has a meter/spinner and no text except the requested Copied notification. Setup has no Listening/preview line; its editor receives the actual keyboard events. The renamed default-on setting retains the existing stored preference. New logs record first confirmed live typing and per-turn swap counts or a reason for skipping. No live text or target field contents enter logs/History.
+- The smoke executable freezes its accumulated live text when the final result arrives and prints the same `LiveTextSwap` counts after the transcript. It measures reception, not GUI typing, and sends no keyboard events. `--no-type-as-i-talk` skips the live session; the old `--no-live-preview` spelling remains an alias.
+
+Runtime verification remains for the user: README checks 4 and 21–24, 28–31 cover untouched clipboard, Right Option modifiers, in-place correction, cancellation, focus/key interruption, overlapping turns, late deltas, refusal/fallback, and Unicode. Custom editors and automatic substitutions need particular attention: macOS provides no atomic focus-and-edit transaction or universal Delete semantics. On an observed mismatch the app stops rather than attempting an unverified correction. The delivery confirmation deadline is 0.5 seconds and is not a fixed typing delay; actual latency has not been measured in this session.
+
+
 **Keychain launch freeze, network churn, and capture rebuild revision**
 
 Root causes were established from source and existing log metadata before editing:
