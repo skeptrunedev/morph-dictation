@@ -1,0 +1,317 @@
+import Foundation
+import AppKit
+import AVFoundation
+import Combine
+import OSLog
+import DictationCore
+import DictationMac
+
+@MainActor final class AppModel: ObservableObject {
+    @Published var settings = AppSettings()
+    @Published var connection = ConnectionState.disconnected
+    @Published var level = 0.0
+    @Published var paused = false
+    @Published var secureInput = false
+    @Published var lastLatency: Double?
+    @Published var lastMessage: String?
+    @Published var keySuffix = ""
+    @Published var keyTestStatus = ""
+    @Published var history: [HistoryEntry] = []
+    @Published var recovery: [HistoryEntry] = []
+    @Published var lastTranscript: HistoryEntry?
+    @Published private var postedInsertions: Set<UUID> = []
+    @Published var launchAtLogin = LaunchAtLogin.enabled
+    @Published var devices: [AudioInputDevice] = []
+    @Published private var records: [UUID: Record] = [:]
+    @Published private var temporaryMessage: String?
+    let permissions = Permissions()
+    let client = RealtimeClient()
+    let capture = MicrophoneCapture()
+    let hotkey = GlobalHotkey()
+    let inserter = TextInserter(clipboard: SystemClipboard(), poster: SystemPastePoster())
+    private let logger = RotatingLog()
+    private let settingsStore = SettingsStore()
+    private let historyStore = HistoryStore()
+    private var historyWrite: Task<Void, Never>?
+    private var audioTask: Task<Void, Never>?
+    private var clientTask: Task<Void, Never>?
+    private var limitTask: Task<Void, Never>?
+    private var noticeTask: Task<Void, Never>?
+    private var insertionTask: Task<Void, Never>?
+    private var insertionQueue: [TranscriptResult] = []
+    private var activeID: UUID?
+    private var wakeObserver: NSObjectProtocol?
+    private struct Record {
+        var state: DictationState
+        var mode: RecordingMode
+        var down: TimeInterval
+        var bytes = 0
+    }
+    var state: DictationState {
+        if let temporaryMessage { return .error(temporaryMessage) }
+        if let activeID, let record = records[activeID] { return record.state }
+        if records.values.contains(where: { $0.state == .inserting }) { return .inserting }
+        if records.values.contains(where: { $0.state == .transcribing }) { return .transcribing }
+        return .idle
+    }
+    var hasPendingDictations: Bool { !records.isEmpty || !insertionQueue.isEmpty || insertionTask != nil }
+    var overlayState: DictationState {
+        if state == .inserting, records.filter({ $0.value.state == .inserting }).keys.allSatisfy({ postedInsertions.contains($0) }) { return .idle }
+        return state
+    }
+    var status: String {
+        if secureInput { return "Hotkey paused: a password field is active" }
+        if paused { return "Dictation paused" }
+        if !permissions.ready { return "Permissions required — open Permissions…" }
+        if let lastMessage { return lastMessage }
+        switch state {
+        case .recording: return connection == .ready ? "Listening…" : "Listening offline — audio waits in memory"
+        case .transcribing: return connection == .ready ? "Transcribing…" : "Waiting for connection…"
+        case .inserting: return "Inserting…"
+        case .error(let message): return message
+        case .idle:
+            switch connection {
+            case .ready: return "Ready"
+            case .connecting, .configuring: return "Connecting to Morph…"
+            case .disconnected: return keySuffix.isEmpty ? "Add your Morph API key in Settings" : "Disconnected — reconnecting"
+            case .blocked(let error): return error.userMessage
+            }
+        }
+    }
+    func start() {
+        do { settings = try settingsStore.load() } catch { notice(error.localizedDescription) }
+        logger.onError = { [weak self] message in Task { @MainActor in self?.lastMessage = message } }
+        historyWrite = Task {
+            do { history = try await historyStore.load(enabled: settings.historyEnabled) }
+            catch { notice(error.localizedDescription) }
+        }
+        devices = AudioDevices.inputs()
+        audioTask = Task { [weak self, capture] in
+            for await event in capture.events { guard let self else { return }; await self.receiveAudio(event) }
+        }
+        clientTask = Task { [weak self, client] in
+            for await event in client.events { guard let self else { return }; await self.receiveClient(event) }
+        }
+        hotkey.onAction = { [weak self] action, time in self?.handle(action, at: time) }
+        hotkey.onSecureInput = { [weak self] secure in self?.secureInput = secure }
+        permissions.changed = { [weak self] in self?.refreshPermissions() }
+        permissions.startPolling()
+        wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in await self?.client.reconnectNow() }
+        }
+        refreshPermissions()
+        Task { await connect() }
+    }
+    func connect() async {
+        do {
+            guard let key = try KeychainStore.load() else { keySuffix = ""; return }
+            keySuffix = String(key.suffix(4))
+            try await client.start(key: key, settings: settings.transcription)
+        } catch { notice(error.localizedDescription) }
+    }
+    func refreshPermissions() {
+        objectWillChange.send()
+        if permissions.ready, !paused {
+            hotkey.configure(key: settings.hotkey, mode: settings.mode)
+            if !hotkey.start() { permissions.needsInputMonitoring = true; notice("Hotkey could not start. Allow Input Monitoring in Permissions, then try again.") }
+            else { permissions.needsInputMonitoring = false }
+            capture.configure(uid: settings.microphoneUID, keepReady: settings.keepMicrophoneReady)
+        } else {
+            hotkey.stop()
+            capture.configure(uid: settings.microphoneUID, keepReady: false)
+        }
+    }
+    func apply(_ newSettings: AppSettings) {
+        do {
+            var next = newSettings; next.transcription = try next.transcription.validated()
+            let previous = settings; try settingsStore.save(next); settings = next
+            if previous.hotkey != next.hotkey || previous.mode != next.mode { hotkey.configure(key: next.hotkey, mode: next.mode) }
+            if previous.microphoneUID != next.microphoneUID || previous.keepMicrophoneReady != next.keepMicrophoneReady {
+                capture.configure(uid: next.microphoneUID, keepReady: permissions.ready && next.keepMicrophoneReady && !paused)
+            }
+            if !next.historyEnabled { clearHistory() }
+            Task { do { try await client.updateSettings(next.transcription) } catch { notice(error.localizedDescription) } }
+        } catch { notice(error.localizedDescription) }
+    }
+    @discardableResult func saveKey(_ key: String) -> Bool {
+        do { try KeychainStore.save(key, allowInteraction: true); keySuffix = String(key.trimmingCharacters(in: .whitespacesAndNewlines).suffix(4)); keyTestStatus = "Saved"; Task { await connect() }; return true }
+        catch { keyTestStatus = error.localizedDescription; notice(error.localizedDescription); return false }
+    }
+    func testKey() {
+        keyTestStatus = "Testing…"
+        Task {
+            let test = RealtimeClient(monitorNetwork: false)
+            do {
+                guard let key = try KeychainStore.load() else { throw DictationError.local("Add your Morph API key first.", code: "missing_api_key") }
+                try await test.start(key: key, settings: settings.transcription)
+                let outcome = await withTaskGroup(of: String.self) { group in
+                    group.addTask {
+                        for await event in test.events {
+                            switch event {
+                            case .connection(.ready): return "OK"
+                            case .error(let error): return error.userMessage
+                            default: continue
+                            }
+                        }
+                        return "Connection closed before session.updated."
+                    }
+                    group.addTask { try? await Task.sleep(nanoseconds: 15_000_000_000); return "Connection test timed out. Check your network and try again." }
+                    let result = await group.next() ?? "Connection test failed."
+                    group.cancelAll(); return result
+                }
+                keyTestStatus = outcome
+            } catch { keyTestStatus = error.localizedDescription }
+            await test.stop()
+        }
+    }
+    func togglePause() { paused.toggle(); refreshPermissions() }
+    func handle(_ action: HotkeyGesture.Action, at time: TimeInterval) {
+        switch action {
+        case .begin(let mode):
+            guard !paused, !secureInput, permissions.ready, activeID == nil else { return }
+            let id = UUID()
+            var state = DictationState.idle; state.transition(.begin(mode))
+            records[id] = Record(state: state, mode: mode, down: time)
+            activeID = id; lastMessage = nil; temporaryMessage = nil
+            capture.start(id: id, down: time)
+            if settings.sounds { NSSound(named: "Tink")?.play() }
+            limitTask?.cancel()
+            limitTask = Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 59 * 60 * 1_000_000_000)
+                guard !Task.isCancelled, let self, self.activeID == id else { return }
+                self.handle(.finish, at: ProcessInfo.processInfo.systemUptime)
+                self.hotkey.resetGesture()
+                self.notice("Stopped at 59 minutes to stay below Morph’s 60-minute limit.")
+            }
+        case .cancel, .finish:
+            guard let id = activeID, var record = records[id] else { return }
+            if action == .cancel { record.state.transition(.cancel) }
+            else if record.mode == .hold { record.state.transition(.release(duration: time - record.down, hasAudio: true)) }
+            else { record.state.transition(.stop(hasAudio: true)) }
+            records[id] = record; activeID = nil; limitTask?.cancel(); level = 0
+            capture.stop(id: id, up: time)
+            if settings.sounds && action == .finish { NSSound(named: "Pop")?.play() }
+        }
+    }
+    private func receiveAudio(_ event: AudioCaptureEvent) async {
+        switch event {
+        case .began(let id, let down, let startup):
+            await client.begin(id: id, at: down)
+            if startup > 0 { log("microphone_start", ["milliseconds": String(format: "%.1f", startup)]) }
+        case .pcm(let id, let data, let level):
+            guard let record = records[id], record.state != .idle else { return }
+            records[id]?.bytes += data.count
+            if activeID == id { self.level = level }
+            await client.append(id: id, pcm: data)
+        case .ended(let id, let up):
+            guard var record = records[id] else { await client.cancel(id: id); return }
+            if activeID == id {
+                // A removed device stopped capture; commit the audio already collected.
+                record.state.transition(.stop(hasAudio: record.bytes > 0)); records[id] = record
+                activeID = nil; limitTask?.cancel(); level = 0; hotkey.resetGesture()
+            }
+            if record.state == .idle || record.bytes == 0 {
+                await client.cancel(id: id); records.removeValue(forKey: id)
+                if record.state != .idle { notice("No speech") }
+            } else { await client.finish(id: id, at: up) }
+        case .error(let id, let error):
+            if let id {
+                await client.cancel(id: id)
+                records[id]?.state.transition(.fail(error.userMessage))
+                if activeID == id { activeID = nil; limitTask?.cancel(); hotkey.resetGesture(); capture.stop(id: id, up: ProcessInfo.processInfo.systemUptime) }
+                records.removeValue(forKey: id)
+            }
+            notice(error.userMessage); log("audio_error", ["error_code": error.code])
+        case .deviceChanged: devices = AudioDevices.inputs(); log("audio_device_changed")
+        }
+    }
+    private func receiveClient(_ event: ClientEvent) async {
+        switch event {
+        case .connection(let state): connection = state
+        case .log(let type, let fields): log(type, fields)
+        case .delta: break // Deltas are never inserted.
+        case .result(let result):
+            insertionQueue.append(result)
+            drainInsertions()
+        case .failed(let id, let error):
+            if activeID == id { activeID = nil; limitTask?.cancel(); hotkey.resetGesture(); capture.stop(id: id, up: ProcessInfo.processInfo.systemUptime) }
+            records[id]?.state.transition(.fail(error.userMessage)); records.removeValue(forKey: id)
+            notice(error.userMessage); log("dictation_failed", ["error_code": error.code])
+        case .error(let error): notice(error.userMessage); log("server_error", ["error_code": error.code])
+        }
+    }
+    private func drainInsertions() {
+        guard insertionTask == nil else { return }
+        insertionTask = Task {
+            while !insertionQueue.isEmpty {
+                var result = insertionQueue.removeFirst()
+                let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if text.isEmpty {
+                    records[result.id]?.state.transition(.noSpeech); records.removeValue(forKey: result.id)
+                    notice("No speech"); logTiming(result.timing); continue
+                }
+                records[result.id]?.state.transition(.completed(isOldest: true))
+                let entry = HistoryEntry(id: result.id, timestamp: Date(), text: text)
+                lastTranscript = entry
+                if settings.historyEnabled { history.insert(entry, at: 0); history = Array(history.prefix(50)); persistHistory() }
+                let releasedAt = result.timing.up, insertedID = result.id
+                let outcome = await inserter.insert(text, trailingSpace: settings.trailingSpace) { [self] posted in
+                    self.postedInsertions.insert(insertedID)
+                    if let up = releasedAt { self.lastLatency = (posted - up) * 1000 }
+                }
+                switch outcome {
+                case .inserted(let at, _): result.timing.inserted = at
+                case .copied(let message), .clipboardUnavailable(let message):
+                    recovery.insert(entry, at: 0)
+                    notice(message)
+                case .empty: notice("No speech")
+                }
+                records[result.id]?.state.transition(.inserted); records.removeValue(forKey: result.id); postedInsertions.remove(result.id)
+                logTiming(result.timing)
+                if settings.debugTranscripts { log("transcript", ["text": text]) }
+            }
+            insertionTask = nil
+        }
+    }
+    func clearHistory() { history = []; persistHistory() }
+    private func persistHistory() {
+        let entries = history, enabled = settings.historyEnabled, previous = historyWrite
+        historyWrite = Task {
+            await previous?.value
+            do { try await historyStore.save(entries, enabled: enabled) }
+            catch { notice(error.localizedDescription) }
+        }
+    }
+    func setLaunchAtLogin(_ enabled: Bool) {
+        do { try LaunchAtLogin.setEnabled(enabled); launchAtLogin = LaunchAtLogin.enabled }
+        catch { notice(error.localizedDescription) }
+    }
+    func copy(_ text: String) {
+        do { try SystemClipboard().write(text); notice("Copied to clipboard.") }
+        catch { notice(error.localizedDescription) }
+    }
+    func notice(_ message: String) {
+        temporaryMessage = message; lastMessage = message
+        noticeTask?.cancel()
+        noticeTask = Task {
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            if !Task.isCancelled { temporaryMessage = nil }
+        }
+    }
+    private func logTiming(_ timing: DictationTiming) { log("latency", timing.measurements.mapValues { String(format: "%.1f", $0) }) }
+    private func log(_ event: String, _ fields: [String: String] = [:]) {
+        logger.write(event, fields: fields, debugTranscripts: settings.debugTranscripts)
+    }
+
+    func prepareToQuit() async {
+        shutdown()
+        await historyWrite?.value
+        await logger.flush()
+        await client.stop()
+    }
+    func shutdown() {
+        hotkey.stop(); capture.shutdown(); limitTask?.cancel()
+        audioTask?.cancel(); clientTask?.cancel(); noticeTask?.cancel()
+        if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
+    }
+}
