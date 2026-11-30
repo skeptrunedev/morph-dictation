@@ -20,6 +20,9 @@ import DictationCore
     /// Call only after the user's explicit first-launch permission action.
     public func start() -> Bool {
         guard tap == nil else { return true }
+        // Creating an event tap can itself trigger Input Monitoring on macOS.
+        // Startup only checks grants; requests belong to the explicit UI buttons.
+        guard AXIsProcessTrusted(), CGPreflightListenEventAccess() else { return false }
         let mask = (CGEventMask(1) << CGEventType.flagsChanged.rawValue) | (CGEventMask(1) << CGEventType.keyDown.rawValue)
         let callback: CGEventTapCallBack = { _, type, event, context in
             guard let context else { return Unmanaged.passUnretained(event) }

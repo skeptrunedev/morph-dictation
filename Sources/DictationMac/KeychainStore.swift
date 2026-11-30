@@ -4,7 +4,7 @@ import LocalAuthentication
 import DictationCore
 
 public enum KeychainStore {
-    public static let service = "com.morph.dictation"
+    public static let service = AppIdentity.bundleIdentifier
     private static func query(allowInteraction: Bool = false) -> [String: Any] {
         let context = LAContext(); context.interactionNotAllowed = !allowInteraction
         return [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,

@@ -21,6 +21,24 @@ That command builds a release executable, assembles and signs a real `.app`, ins
 
 `./scripts/build.sh` only builds `dist/Morph Dictation.app`. The app has `LSUIElement = YES`, a microphone usage description, and the audio-input entitlement. It has no Dock icon. App libraries are statically linked; Apple frameworks are the only runtime dependencies.
 
+To verify the installed app's normal launch path:
+
+```bash
+./scripts/launch-check.sh
+```
+
+This builds and installs the release app, checks its bundle metadata and resources, opens the installed copy through Launch Services, observes it for 10 seconds, then requests a normal quit. It fails if the app exits early or a new Morph Dictation crash report appears in `~/Library/Logs/DiagnosticReports`, including during shutdown. Quit any existing instance first. The check does not click permission buttons, request grants, or force-kill an app. Its permission explanation window may appear. Run it from Terminal if the agent sandbox blocks Launch Services; a blocked launch is a failed check, not a pass.
+
+For a check without opening the GUI:
+
+```bash
+"$HOME/Applications/Morph Dictation.app/Contents/MacOS/MorphDictation" --check-bundle
+```
+
+That command validates the bundle identifier, executable, menu-bar flag, microphone usage description, and packaged icon, then loads settings using the production initializer in the app's own preferences domain. It opens no devices or sockets and does not access Keychain. Every build runs it automatically. `swift test` also runs the executable in temporary `.app` bundles to cover both valid packaging and explicit failures for incorrect identity, missing resources/usage descriptions, and unbundled execution.
+
+The original launch crash came from `UserDefaults(suiteName: "com.morph.dictation")!`. Foundation explicitly rejects the current application's bundle identifier as a suite name, returning `nil` in the real app. Tests used injected suites, and the smoke executable had a different identity, so neither exercised that failure. Settings now use `UserDefaults.standard`, the correct API for the same `com.morph.dictation` preferences domain; no alternate domain or migration is used. Keychain's service identifier is shared explicitly by the app and CLI, independent of the CLI's bundle identity. Resources are packaged in `Contents/Resources`; there are no `Bundle.module` lookups or external SwiftPM resource bundles.
+
 The scripts accommodate this machine's mixed Command Line Tools installation by copying the current public package-manifest interfaces into `.build/swiftpm-libs`, excluding stale private interfaces. No system toolchain files are modified. They also explicitly locate the bundled Swift Testing macros. The test runner's macOS 14 linkage warning concerns Apple's installed Testing framework, not the app's macOS 13 deployment target.
 
 **First launch and permissions**
@@ -106,7 +124,7 @@ Normal networking uses `URLSessionWebSocketTask` at exactly the Morph realtime e
 | Data | Location / behavior |
 |---|---|
 | API key | macOS Keychain generic password; service `com.morph.dictation`, account `morph-api-key`; never a settings field or log value |
-| Settings | UserDefaults suite `com.morph.dictation`, key `settings.v1`; normally `~/Library/Preferences/com.morph.dictation.plist` |
+| Settings | `UserDefaults.standard` in the app domain `com.morph.dictation`, key `settings.v1`; normally `~/Library/Preferences/com.morph.dictation.plist` |
 | History | `~/Library/Application Support/Morph Dictation/history.json`, at most 50 transcripts with timestamps, owner-only permissions |
 | File logs | `~/Library/Logs/Morph Dictation/dictation.log`, rotated at 5 MiB to `dictation.1.log` |
 | Unified logs | subsystem `com.morph.dictation`, category `dictation` |
@@ -125,6 +143,9 @@ The menu retains the latest message until the next recording. Error/notice pills
 
 | Message / code | What to do |
 |---|---|
+| `invalid_app_bundle` / Invalid app bundle | Run `scripts/install.sh` to restore the required identity, metadata, executable, and icon. Run the installed `.app`, not the bare SwiftPM executable. `--check-bundle` prints the exact failed requirement and exits 78. |
+| `invalid_endpoint` | The built-in realtime URL or its diagnostic form is invalid. Rebuild from the source; this is an implementation error, not a credential problem. |
+| Relaunch failed | The message includes Launch Services' error. Quit through the menu and open the installed copy manually; rerun the launch check if it persists. |
 | Add/enter your Morph API key; `missing_api_key` | Save a key from https://www.morphllm.com/dashboard/api-keys in Settings, then Test connection. |
 | `authentication_error`, `invalid_api_key`, HTTP 401 | Replace the invalid/disabled key. Retries stop until a key is saved. |
 | `quota_exceeded_error`, HTTP 402 | Check billing at https://www.morphllm.com/dashboard, then save/test your valid key to reconnect. |
@@ -164,7 +185,7 @@ The menu retains the latest message until the next recording. Error/notice pills
 
 **Acceptance checklist**
 
-Automated verification is separate from a real-device pass. The GUI was intentionally not opened during this build session; no microphone capture, real key listening, posting keys, login registration, or privacy prompts were performed.
+Automated verification is separate from a real-device pass. The original build session did not open the GUI. The subsequent launch-crash fix adds a check of the installed app's normal startup; see `VALIDATION.md` for its result. The launch check does not grant permissions or exercise real dictation, so the hardware and insertion checks below remain manual.
 
 | # | Check | Automated evidence | Still to do on this Mac |
 |---|---|---|---|

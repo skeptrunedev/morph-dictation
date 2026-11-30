@@ -5,13 +5,15 @@ import DictationCore
 
 @MainActor final class MenuBarController: NSObject, NSMenuDelegate {
     private let model: AppModel
+    private let applicationURL: URL
     private let item: NSStatusItem
     private let menu = NSMenu()
     private var observation: AnyCancellable?
     private var settingsWindow: NSWindow?
     private var permissionWindow: NSWindow?
-    init(model: AppModel) {
+    init(model: AppModel, applicationURL: URL) {
         self.model = model
+        self.applicationURL = applicationURL
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         super.init()
         item.menu = menu; menu.delegate = self
@@ -96,8 +98,9 @@ import DictationCore
     }
     private func relaunch() {
         let config = NSWorkspace.OpenConfiguration(); config.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: Bundle.main.bundleURL, configuration: config) { _, error in
+        NSWorkspace.shared.openApplication(at: applicationURL, configuration: config) { [weak self] _, error in
             if error == nil { DispatchQueue.main.async { NSApp.terminate(nil) } }
+            else if let error { Task { @MainActor in self?.model.notice("Relaunch failed: \(error.localizedDescription)") } }
         }
     }
 }

@@ -67,11 +67,11 @@ public actor RealtimeClient {
     private var lastPath: String?
     private let enableMonitoring: Bool
     private let reconnectJitter: @Sendable () -> Double
-    private static let endpoint = URL(string: "wss://api.morphllm.com/v1/realtime?intent=transcription&model=morph-transcribe")!
+    private static let endpoint = "wss://api.morphllm.com/v1/realtime?intent=transcription&model=morph-transcribe"
     public init(monitorNetwork: Bool = true, jitter: @escaping @Sendable () -> Double = { Double.random(in: 0.8...1.2) }, socketFactory: @escaping @Sendable (URLRequest) -> any SocketTransport = { URLSessionSocket(request: $0) }) {
-        var continuation: AsyncStream<ClientEvent>.Continuation!
-        events = AsyncStream { continuation = $0 }
-        output = continuation
+        let channel = AsyncStream<ClientEvent>.makeStream()
+        events = channel.stream
+        output = channel.continuation
         enableMonitoring = monitorNetwork; reconnectJitter = jitter; self.socketFactory = socketFactory
     }
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
@@ -166,7 +166,11 @@ public actor RealtimeClient {
         tearDown()
         setState(.connecting)
         let token = generation
-        var request = URLRequest(url: Self.endpoint)
+        guard let endpoint = URL(string: Self.endpoint) else {
+            block(.local("The built-in Morph realtime URL is invalid. Rebuild the app.", code: "invalid_endpoint"))
+            return
+        }
+        var request = URLRequest(url: endpoint)
         request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 30
         let socket = socketFactory(request)
@@ -198,9 +202,9 @@ public actor RealtimeClient {
         let status = task.responseStatus
         let refusal = await task.refusalError()
         guard token == generation, running else { return }
-        if status == 401 || status == 402 {
+        if let status, status == 401 || status == 402 {
             let type = status == 401 ? "authentication_error" : "quota_exceeded_error"
-            let failure = refusal ?? DictationError(type: type, code: "http_\(status!)", message: "Morph rejected the WebSocket connection (HTTP \(status!)).")
+            let failure = refusal ?? DictationError(type: type, code: "http_\(status)", message: "Morph rejected the WebSocket connection (HTTP \(status)).")
             block(failure); return
         }
         if let refusal { emit(.error(refusal)) }

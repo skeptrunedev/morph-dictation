@@ -28,9 +28,7 @@ import DictationMac
         guard !pcm.isEmpty else { throw DictationError.local("WAV contains no audio.", code: "empty_wav") }
         let client = RealtimeClient(monitorNetwork: false)
         let id = UUID()
-        var readyContinuation: AsyncStream<Void>.Continuation!
-        let ready = AsyncStream<Void> { readyContinuation = $0 }
-        let readySignal = readyContinuation!
+        let (ready, readySignal) = AsyncStream<Void>.makeStream()
         let resultTask = Task { () throws -> TranscriptResult in
             for await event in client.events {
                 switch event {

@@ -4,7 +4,10 @@ import ServiceManagement
 import DictationCore
 
 public enum AppPaths {
-    public static var support: URL { FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Morph Dictation", isDirectory: true) }
+    public static func applicationSupport() throws -> URL {
+        try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: false)
+            .appendingPathComponent("Morph Dictation", isDirectory: true)
+    }
     public static var logs: URL { FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Morph Dictation", isDirectory: true) }
 }
 public struct HistoryEntry: Identifiable, Codable, Equatable, Sendable {
@@ -15,7 +18,10 @@ public struct HistoryEntry: Identifiable, Codable, Equatable, Sendable {
 }
 public struct SettingsStore {
     private let defaults: UserDefaults
-    public init(defaults: UserDefaults = UserDefaults(suiteName: "com.morph.dictation")!) { self.defaults = defaults }
+    // A named suite is for another domain/app group. Passing the current app's
+    // bundle identifier to init(suiteName:) is an error and can return nil.
+    // .standard already owns com.morph.dictation inside the installed app.
+    public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
     public func load() throws -> AppSettings {
         guard let data = defaults.data(forKey: "settings.v1") else { return AppSettings() }
         do { return try JSONDecoder().decode(AppSettings.self, from: data) }
@@ -24,10 +30,14 @@ public struct SettingsStore {
     public func save(_ settings: AppSettings) throws { defaults.set(try JSONEncoder().encode(settings), forKey: "settings.v1") }
 }
 public actor HistoryStore {
-    public let file: URL
-    public init(directory: URL = AppPaths.support) { file = directory.appendingPathComponent("history.json") }
+    private let directory: URL?
+    public init(directory: URL? = nil) { self.directory = directory }
+    public var file: URL {
+        get throws { try (directory ?? AppPaths.applicationSupport()).appendingPathComponent("history.json") }
+    }
     public func load(enabled: Bool) throws -> [HistoryEntry] {
         guard enabled else { try clear(); return [] }
+        let file = try file
         guard FileManager.default.fileExists(atPath: file.path) else { return [] }
         do { return Array(try JSONDecoder().decode([HistoryEntry].self, from: Data(contentsOf: file)).prefix(50)) }
         catch { throw DictationError.local("History could not be read. Use Clear history in Settings to repair it.", code: "history_read_failed") }
@@ -35,12 +45,14 @@ public actor HistoryStore {
     public func save(_ entries: [HistoryEntry], enabled: Bool) throws {
         guard enabled else { try clear(); return }
         do {
+            let file = try file
             try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
             try JSONEncoder().encode(Array(entries.prefix(50))).write(to: file, options: .atomic)
             try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         } catch { throw DictationError.local("History could not be saved: \(error.localizedDescription)", code: "history_write_failed") }
     }
     public func clear() throws {
+        let file = try file
         guard FileManager.default.fileExists(atPath: file.path) else { return }
         do { try FileManager.default.removeItem(at: file) }
         catch { throw DictationError.local("History could not be cleared: \(error.localizedDescription)", code: "history_clear_failed") }
@@ -57,7 +69,7 @@ public enum LaunchAtLogin {
 
 public final class RotatingLog: @unchecked Sendable {
     private let queue = DispatchQueue(label: "com.morph.dictation.log", qos: .utility)
-    private let logger = Logger(subsystem: "com.morph.dictation", category: "dictation")
+    private let logger = Logger(subsystem: AppIdentity.bundleIdentifier, category: "dictation")
     private let directory: URL
     private let limit: Int
     public var onError: (@Sendable (String) -> Void)?

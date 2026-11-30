@@ -51,8 +51,8 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private var keepReady = false
     private var tapInstalled = false
     public init() {
-        var continuation: AsyncStream<AudioCaptureEvent>.Continuation!
-        events = AsyncStream { continuation = $0 }; output = continuation
+        let channel = AsyncStream<AudioCaptureEvent>.makeStream()
+        events = channel.stream; output = channel.continuation
         deviceObserver = AudioDeviceObserver(queue: control) { [weak self] in self?.rebuild() }
     }
     deinit {

@@ -34,8 +34,14 @@ public final class URLSessionSocket: NSObject, SocketTransport, @unchecked Senda
     public func refusalError() async -> DictationError? {
         guard let status = responseStatus, status != 101 else { return nil }
         var request = request
-        var components = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
-        components.scheme = "https"; request.url = components.url
+        guard let url = request.url, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return .local("The refused WebSocket request has an invalid URL.", code: "invalid_endpoint")
+        }
+        components.scheme = "https"
+        guard let diagnosticURL = components.url else {
+            return .local("The refused WebSocket request has an invalid URL.", code: "invalid_endpoint")
+        }
+        request.url = diagnosticURL
         request.timeoutInterval = 5
         request.setValue("Upgrade", forHTTPHeaderField: "Connection")
         request.setValue("websocket", forHTTPHeaderField: "Upgrade")

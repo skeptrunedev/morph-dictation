@@ -13,7 +13,8 @@ let package = Package(
         .executableTarget(name: "MorphDictation", dependencies: ["DictationCore", "DictationMac"]),
         .executableTarget(name: "DictationSmoke", dependencies: ["DictationCore", "DictationMac"]),
         .testTarget(name: "DictationCoreTests", dependencies: ["DictationCore"]),
-        .testTarget(name: "DictationMacTests", dependencies: ["DictationMac", "DictationCore"])
+        .testTarget(name: "DictationMacTests", dependencies: ["DictationMac", "DictationCore"]),
+        .testTarget(name: "AppBundleTests", dependencies: ["MorphDictation", "DictationMac", "DictationCore"])
     ],
     swiftLanguageModes: [.v5]
 )
