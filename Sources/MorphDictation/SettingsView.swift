@@ -33,6 +33,7 @@ struct SettingsView: View {
                             Text("Right Option ⌥").tag(Hotkey.rightOption)
                             Text("Fn / Globe 🌐").tag(Hotkey.fn)
                         }
+                        Text("Caps Lock is not supported as a dictation hotkey.").font(.caption).foregroundStyle(.secondary)
                         Picker("Mode", selection: $form.draft.mode) {
                             Text("Hold to talk").tag(HotkeyMode.hold)
                             Text("Double tap for hands-free").tag(HotkeyMode.handsFree)
@@ -71,7 +72,7 @@ struct SettingsView: View {
                             if let uid = form.draft.microphoneUID, !model.devices.contains(where: { $0.id == uid }) { Text("Disconnected device — using default").tag(uid) }
                         }
                         Toggle("Keep microphone ready", isOn: $form.draft.keepMicrophoneReady)
-                        Text("Reduces Bluetooth startup delays. Keeps the orange microphone indicator on while dictation is enabled.").font(.caption).foregroundStyle(.secondary)
+                        Text("Keeps the microphone open and AirPods in headset mode, reducing playback quality. The orange microphone indicator stays on. Leave off to release the input after every dictation.").font(.caption).foregroundStyle(.secondary)
                         Toggle("Play subtle start and stop sounds", isOn: $form.draft.sounds)
                     }
                     Section("Text and privacy") {

@@ -45,7 +45,4 @@ public struct HotkeyGesture: Sendable {
         return active ? [.cancel] : []
     }
     public mutating func reset() { state = .idle }
-    public static func isDown(key: Hotkey, flags: UInt64) -> Bool {
-        switch key { case .rightOption: return flags & 0x40 != 0; case .fn: return flags & 0x800000 != 0 }
-    }
 }

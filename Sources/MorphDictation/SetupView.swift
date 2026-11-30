@@ -44,7 +44,6 @@ struct SetupView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var permissions: Permissions
     let settings: () -> Void
-    let relaunch: () -> Void
 
     var body: some View {
         ScrollView {
@@ -55,12 +54,10 @@ struct SetupView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     permissionRow("Microphone", state: microphoneState, granted: permissions.microphone == .authorized,
                                   button: "Allow microphone", action: permissions.requestMicrophone)
-                    permissionRow("Accessibility", state: permissions.accessibility ? "Allowed" : "Needed for the hotkey and pasting",
+                    permissionRow("Accessibility", state: permissions.isRepairing ? "Refreshing access after rebuild…" : (permissions.accessibility ? "Allowed" : "Needed for the hotkey and pasting"),
                                   granted: permissions.accessibility, button: "Open Accessibility", action: permissions.requestAccessibility)
-                    if permissions.needsInputMonitoring {
-                        permissionRow("Input Monitoring", state: permissions.inputMonitoring ? "Allowed" : "Needed: the hotkey event tap could not start",
-                                      granted: permissions.inputMonitoring, button: "Allow Input Monitoring", action: permissions.requestInputMonitoring)
-                    }
+                        .disabled(permissions.isRepairing)
+                    if case .failed(let message) = permissions.repairState { Text(message).font(.caption).foregroundStyle(.red).textSelection(.enabled) }
                 }
                 Divider()
                 VStack(alignment: .leading, spacing: 6) {
@@ -82,7 +79,6 @@ struct SetupView: View {
                 }.font(.callout)
                 HStack {
                     Button("Try again") { permissions.refresh(); model.refreshPermissions() }
-                    Button("Relaunch if needed", action: relaunch)
                     if model.paused { Button("Resume dictation") { model.togglePause() } }
                     Spacer()
                     Button("Settings…", action: settings)

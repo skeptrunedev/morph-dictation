@@ -1,6 +1,6 @@
 # Validation — 2026-11-30
 
-The setup revision is built in `/Users/skeptrune/morph-dictation/repository`. The release products are `MorphDictation`, `MorphDictationRelaunch`, and `dictation-smoke`. No installation, GUI launch, quit, permission request, live microphone capture, or key posting was performed during this change. The user's installed app and running processes were left untouched.
+The paste, hotkey, permission-recovery, and microphone revision is built in `/Users/skeptrune/morph-dictation/repository`. The release products are `MorphDictation` and `dictation-smoke`. No installation, GUI launch, quit, permission request, live microphone capture, or key posting was performed during this change. The user's installed app and running processes were left untouched.
 
 **Build verification**
 
@@ -10,19 +10,25 @@ The release build uses the installed Swift 6.4 Command Line Tools, Swift 5 langu
 bash -c 'source scripts/swift-env.sh; swift build -c release --disable-sandbox --cache-path .build/cache --config-path .build/config --security-path .build/security'
 ```
 
-The build succeeds. The installed mixed Command Line Tools still report missing optional Developer search paths at link time; all three products link. No system toolchain files or packages were changed. Runtime compatibility on macOS 13 has not been observed on that OS.
+The build succeeds. The installed mixed Command Line Tools still report missing optional Developer search paths at link time; both products link. The app-control helper also compiles, shell syntax checks pass, and `git diff --check` passes. The uninstall script was not executed. No system toolchain files or packages were changed. Runtime compatibility on macOS 13 has not been observed on that OS.
 
 This change built the executables only. It did not assemble another `.app` copy beside the installed app. The installer will assemble and sign the updated bundle when the user runs it.
 
-**Setup implementation**
+**Implementation review**
 
 - Setup opens on each launch until a nonempty transcript completes the normal paste transaction. A separate UserDefaults boolean records that milestone, independently of History and without changing the existing settings format. Cancellation, no speech, and clipboard fallback do not complete setup.
 - Save stores the key in Keychain and starts the production Morph session. The displayed live check passes only after `session.updated`. The connection line follows that same socket and preserves exact server/transport errors until reconnection succeeds.
 - The headline and menu derive readiness from the key result, live permissions, actual hotkey availability, pause/Secure Input, and connection state. They name the configured hotkey and show the applicable hold or double-tap gesture.
-- Microphone and Accessibility buttons call the native request APIs. Input Monitoring is offered only after an actual tap failure while Accessibility is granted. Permission polling updates labels and disables granted buttons. An event-tap attempt may itself cause macOS to show its Input Monitoring prompt.
-- The setup box is an ordinary editable `NSTextView`, without a transcript binding. Standard Edit-menu responder actions receive the existing synthetic Cmd+V. The shared insertion path snapshots every clipboard format and restores it after 250 ms unless another application changes it.
+- Microphone and Accessibility buttons call the native request APIs; Accessibility also opens its System Settings page. Trust polling runs every 0.5 seconds. Global and local NSEvent monitors use the same flagsChanged/keyDown mask and leave events untouched. Input Monitoring and the Relaunch button/helper are removed. Caps Lock is not an available hotkey.
+- The setup box is an ordinary editable `NSTextView`, without a transcript binding. Standard Edit-menu responder actions receive the existing synthetic Cmd+V. The shared insertion path snapshots every clipboard format and restores it after 1 second unless another application changes it.
 - The setup window activates normally. The overlay remains a nonactivating, click-through panel whose `canBecomeKey` and `canBecomeMain` are false. Status updates do not change the box's contents or focus.
 - The status under the box follows capture, transcription, paste dispatch, and errors. The displayed insertion latency ends at Cmd+V dispatch. macOS offers no universal acknowledgement that another app accepted the paste or rendered its text; actual visible insertion remains a manual check.
+
+- Paste resolves V from the current keyboard layout with UCKeyTranslate, including Command translation, and uses Command-flagged HID-system CGEvents. Clear non-text AX roles cause clipboard-only delivery; failed/ambiguous focus queries still attempt paste. There is no hard-coded key-code fallback.
+- The GUI records its code directory hash on each launch. A changed hash plus untrusted Accessibility runs the bundle-specific reset and requests access again. Headless paths skip this logic. The first launch establishes the baseline; older builds never saved a hash.
+- Capture teardown stops, resets, and uninitializes the input unit, removes the tap, and releases the engine. No voice processing is enabled. UID-based microphone selection is preserved. Sleep cancels the active recording and synchronously releases capture, including keep-ready. A separate first-buffer log records each dictation’s callback latency or no-buffer result.
+- The menu distinguishes seven states, with a timer that pulses only during recording. Copied fallback and manual copies use the checkmark instead of an error icon.
+- The new uninstall script uses a normal quit, refuses unrelated app paths, deletes the app and per-user data/Keychain item, and resets all privacy grants for this bundle ID. It reports partial failures; it never force-kills.
 
 **Checks to run after installation**
 
@@ -34,11 +40,11 @@ cd /Users/skeptrune/morph-dictation/repository
 ./scripts/smoke.sh
 ```
 
-The launch check builds and installs via temporary staging, opens the installed copy, observes process survival and crash reports for 10 seconds, and requests a normal quit. It does not click permission buttons or grant access. The real-API smoke test streams synthetic speech through the production converter, chunker, and client, then prints the transcript and latency. Neither was run during this change, as requested.
+The launch check builds and installs via temporary staging, opens the installed copy, observes process survival and crash reports for 10 seconds, and requests a normal quit. It does not click permission buttons or grant access; automatic stale-build recovery can request Accessibility when its conditions apply. The real-API smoke test streams synthetic speech through the production converter, chunker, and client, then prints the transcript and latency. Neither was run during this change, as requested.
 
-Next, open the installed app and complete setup. Verify the key result, live permission states, conditional Input Monitoring row, the configured-hotkey instruction, and a real dictation into the focused box. Confirm Listening → Transcribing → Inserted with latency, restored clipboard contents, and that the overlay never steals focus. Check the exact error using an invalid key, then restore a valid one. Before successful insertion, relaunch should reopen setup; after success, launch should stay in the menu bar and **Open Morph Dictation** should still reveal setup.
+Next, open the installed app and complete setup. Verify the key result, live Microphone and Accessibility states, the configured-hotkey instruction, and a real dictation into the focused box. Confirm Listening → Transcribing → Inserted with latency, restored clipboard contents, and that the overlay never steals focus. Check the exact error using an invalid key, then restore a valid one. Before successful insertion, relaunch should reopen setup; after success, launch should stay in the menu bar and **Open Morph Dictation** should still reveal setup.
 
-The README includes the full manual acceptance checklist, stale-bundle Accessibility trap, and ad-hoc signing re-grant instructions. The live setup layout, event-tap behavior, and focused paste in the new window remain unverified in this session.
+The README includes the full manual acceptance checklist, stale-bundle Accessibility trap, and ad-hoc signing re-grant instructions. Live monitor behavior, Dvorak paste, non-text focus detection, slow-app clipboard consumption, animation, stale-build grant recovery, sleep cancellation, AirPods release, and uninstall remain unverified in this session. They require the manual checks in the README; no system permissions or running app were touched here.
 
 **Earlier real Morph API measurements**
 
@@ -55,6 +61,6 @@ In that restricted session, macOS `say` could not obtain its speech-service sand
 
 **Signing and credentials**
 
-Previous installed builds were ad-hoc signed because no stable development certificate was available. Their signatures verified. Installing a new ad-hoc build can require removing and re-adding Accessibility at the installed path and reauthorizing the Keychain item. An earlier unattended Keychain bootstrap failed with OSStatus `-25308` (“User interaction is not allowed”); there was no plaintext fallback. Save the key interactively in setup if needed.
+Previous installed builds were ad-hoc signed because no stable development certificate was available. Their signatures verified. After the first baseline launch, a changed build with untrusted Accessibility automatically resets that app-specific entry and asks for a new grant. You must still approve it. A stale grant on the first baseline launch needs manual removal/re-addition. Reauthorizing the Keychain item may also be necessary. An earlier unattended Keychain bootstrap failed with OSStatus `-25308` (“User interaction is not allowed”); there was no plaintext fallback. Save the key interactively in setup if needed.
 
-The original bundled launch crash was fixed by using `UserDefaults.standard` instead of creating a suite named after the running app. Packaging still includes a headless `--check-bundle` mode for identity, resources, helper, and settings validation. A historical launch attempt from the agent sandbox was refused by Launch Services with `-10827`, despite passing headless bundle checks; the current GUI launch check is left to the user.
+The original bundled launch crash was fixed by using `UserDefaults.standard` instead of creating a suite named after the running app. Packaging still includes a headless `--check-bundle` mode for identity, signed code directory hash, resources, and settings validation. A historical launch attempt from the agent sandbox was refused by Launch Services with `-10827`, despite passing headless bundle checks; the current GUI launch check is left to the user.

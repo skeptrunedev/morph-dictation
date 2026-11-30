@@ -10,11 +10,26 @@ struct CheckFailure: LocalizedError {
     @MainActor static func main() async {
         do {
             let arguments = Array(CommandLine.arguments.dropFirst())
-            guard arguments == ["--assert-stopped"] || (arguments.count == 2 && arguments[0] == "--check") else {
-                throw CheckFailure(message: "Usage: app-control.sh --assert-stopped | --check /path/to/Morph Dictation.app")
+            guard arguments == ["--quit"] || arguments == ["--assert-stopped"] || (arguments.count == 2 && arguments[0] == "--check") else {
+                throw CheckFailure(message: "Usage: app-control.sh --assert-stopped | --quit | --check /path/to/Morph Dictation.app")
             }
             let existing = NSRunningApplication.runningApplications(withBundleIdentifier: AppIdentity.bundleIdentifier)
                 .filter { !$0.isTerminated }
+            if arguments == ["--quit"] {
+                for app in existing {
+                    guard app.isTerminated || app.terminate() else {
+                        throw CheckFailure(message: "Morph Dictation did not accept a normal quit request. Quit it manually before uninstalling.")
+                    }
+                }
+                let deadline = ProcessInfo.processInfo.systemUptime + 10
+                while existing.contains(where: { !$0.isTerminated }), ProcessInfo.processInfo.systemUptime < deadline {
+                    try await Task.sleep(nanoseconds: 100_000_000)
+                }
+                guard NSRunningApplication.runningApplications(withBundleIdentifier: AppIdentity.bundleIdentifier).allSatisfy({ $0.isTerminated }) else {
+                    throw CheckFailure(message: "Morph Dictation is still running. Nothing was removed; quit it manually and retry. It was not force-killed.")
+                }
+                return
+            }
             guard existing.isEmpty else { throw CheckFailure(message: "Quit the existing Morph Dictation instance first. The check will not replace or quit an existing session.") }
             switch arguments[0] {
             case "--assert-stopped": return
@@ -27,7 +42,7 @@ struct CheckFailure: LocalizedError {
             default: throw CheckFailure(message: "Unknown launch-check operation.")
             }
         } catch {
-            fputs("Launch check failed: \(error.localizedDescription)\n", stderr)
+            fputs("App control failed: \(error.localizedDescription)\n", stderr)
             // Launch Services often presents a generic "corrupt" message for
             // launch-policy failures. Preserve the domains/codes and underlying
             // reason so a denied launch is distinguishable from broken packaging.

@@ -22,8 +22,14 @@ import DictationMac
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         let model = AppModel(); self.model = model
-        menu = MenuBarController(model: model, applicationBundle: applicationBundle); overlay = RecordingPanel(model: model)
+        menu = MenuBarController(model: model); overlay = RecordingPanel(model: model)
         model.start()
+        Task {
+            do {
+                let buildIdentifier = try applicationBundle.codeDirectoryHash()
+                if let failure = await model.permissions.recoverAccessibility(buildIdentifier: buildIdentifier) { model.notice(failure) }
+            } catch { model.notice(error.localizedDescription) }
+        }
         if !model.hasSuccessfulDictation || revealRequested { menu?.showSetup() }
     }
     private func showPrimaryWindow() {
@@ -54,6 +60,7 @@ import DictationMac
             do {
                 _ = try SettingsStore().load()
                 let report = ["bundleIdentifier": AppIdentity.bundleIdentifier,
+                              "codeDirectoryHash": try applicationBundle.codeDirectoryHash(),
                               "keychainService": KeychainStore.service,
                               "bundlePath": applicationBundle.url.path,
                               "iconPath": applicationBundle.iconURL.path,

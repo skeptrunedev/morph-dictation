@@ -2,54 +2,37 @@ import AppKit
 import Carbon
 import DictationCore
 
-public enum HotkeyStartResult { case running, accessibilityRequired, tapFailed }
+public enum HotkeyStartResult { case running, accessibilityRequired, monitorFailed }
 
 @MainActor public final class GlobalHotkey {
     public var onAction: ((HotkeyGesture.Action, TimeInterval) -> Void)?
     public var onSecureInput: ((Bool) -> Void)?
-    private var tap: CFMachPort?
-    private var source: CFRunLoopSource?
+    private var globalMonitor: Any?
+    private var localMonitor: Any?
     private var timer: Timer?
     private var gesture = HotkeyGesture()
     private var hotkey: Hotkey = .rightOption
     private var secureInput = false
     public init() {}
-    public var isRunning: Bool { tap != nil }
+    public var isRunning: Bool { globalMonitor != nil && localMonitor != nil }
     public func configure(key: Hotkey, mode: HotkeyMode) {
         for action in gesture.escape() { onAction?(action, ProcessInfo.processInfo.systemUptime) }
         hotkey = key; gesture = HotkeyGesture(mode: mode)
     }
     public func start() -> HotkeyStartResult {
-        guard tap == nil else { return .running }
+        guard !isRunning else { return .running }
         guard AXIsProcessTrusted() else { return .accessibilityRequired }
-        // Accessibility can be sufficient on this OS. Only an actual failed
-        // tap creation is evidence that we should offer Input Monitoring.
-        let mask = (CGEventMask(1) << CGEventType.flagsChanged.rawValue) | (CGEventMask(1) << CGEventType.keyDown.rawValue)
-        let callback: CGEventTapCallBack = { _, type, event, context in
-            guard let context else { return Unmanaged.passUnretained(event) }
-            let instance = Unmanaged<GlobalHotkey>.fromOpaque(context).takeUnretainedValue()
-            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                // Callback and tap lifecycle both live on the main run loop.
-                MainActor.assumeIsolated { if let tap = instance.tap { CGEvent.tapEnable(tap: tap, enable: true) } }
-            } else {
-                let key = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
-                let flags = event.flags.rawValue
-                let repeated = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
-                let time = ProcessInfo.processInfo.systemUptime
-                DispatchQueue.main.async { instance.receive(type: type, key: key, flags: flags, repeated: repeated, at: time) }
-            }
-            return Unmanaged.passUnretained(event) // Listen only: never swallow or modify an event.
+        let mask: NSEvent.EventTypeMask = [.flagsChanged, .keyDown]
+        // Global monitors exclude this app; the local monitor covers setup and
+        // Settings. AppKit delivers both on the main thread. Never swallow keys.
+        globalMonitor = NSEvent.addGlobalMonitorForEvents(matching: mask) { [weak self] event in
+            MainActor.assumeIsolated { self?.receive(event) }
         }
-        guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
-                                        eventsOfInterest: mask, callback: callback, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return .tapFailed }
-        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
-            CFMachPortInvalidate(tap)
-            return .tapFailed
+        localMonitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
+            MainActor.assumeIsolated { self?.receive(event) }
+            return event
         }
-        self.tap = tap
-        self.source = source
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-        CGEvent.tapEnable(tap: tap, enable: true)
+        guard isRunning else { stop(); return .monitorFailed }
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.pollSecureInput() }
         }
@@ -60,25 +43,29 @@ public enum HotkeyStartResult { case running, accessibilityRequired, tapFailed }
     public func stop() {
         for action in gesture.escape() { onAction?(action, ProcessInfo.processInfo.systemUptime) }
         timer?.invalidate(); timer = nil
-        if let tap { CGEvent.tapEnable(tap: tap, enable: false); CFMachPortInvalidate(tap) }
-        if let source { CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes) }
-        tap = nil; source = nil
+        if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }
+        if let localMonitor { NSEvent.removeMonitor(localMonitor) }
+        globalMonitor = nil; localMonitor = nil
     }
     private func pollSecureInput() {
         let enabled = IsSecureEventInputEnabled()
         if enabled != secureInput {
             secureInput = enabled
-            // Avoid a stuck recording if key-up disappears into a secure field.
             if enabled { for action in gesture.escape() { onAction?(action, ProcessInfo.processInfo.systemUptime) } }
             onSecureInput?(enabled)
         }
     }
-    private func receive(type: CGEventType, key: UInt16, flags: UInt64, repeated: Bool, at time: TimeInterval) {
+    private func receive(_ event: NSEvent) {
         guard !secureInput else { return }
+        if event.type == .keyDown, event.isARepeat { return }
+        let time = event.timestamp
         let actions: [HotkeyGesture.Action]
-        if type == .keyDown, key == 53, !repeated { actions = gesture.escape() }
-        else if type == .flagsChanged, key == hotkey.rawValue {
-            actions = HotkeyGesture.isDown(key: hotkey, flags: flags) ? gesture.down(at: time, isRepeat: repeated) : gesture.up(at: time)
+        if event.type == .keyDown, event.keyCode == 53 {
+            actions = gesture.escape() // Only an active gesture produces cancel.
+        } else if event.type == .flagsChanged, event.keyCode == hotkey.rawValue {
+            // Only code 61 drives Right Option; Left Option (58) is ignored.
+            let down = hotkey == .rightOption ? event.modifierFlags.contains(.option) : event.modifierFlags.contains(.function)
+            actions = down ? gesture.down(at: time) : gesture.up(at: time)
         } else { return }
         for action in actions { onAction?(action, time) }
     }

@@ -6,6 +6,9 @@ import OSLog
 import DictationCore
 import DictationMac
 
+enum MenuIconState { case idle, recording, transcribing, permission, copied, error, disconnected }
+enum NoticeKind { case information, copied, error }
+
 @MainActor final class AppModel: ObservableObject {
     @Published var settings = AppSettings()
     @Published var connection = ConnectionState.disconnected
@@ -28,6 +31,7 @@ import DictationMac
     @Published var devices: [AudioInputDevice] = []
     @Published private var records: [UUID: Record] = [:]
     @Published private var temporaryMessage: String?
+    @Published private var noticeKind = NoticeKind.information
     let permissions = Permissions()
     let client = RealtimeClient()
     let capture = MicrophoneCapture()
@@ -45,6 +49,10 @@ import DictationMac
     private var insertionQueue: [TranscriptResult] = []
     private var activeID: UUID?
     private var wakeObserver: NSObjectProtocol?
+    private var sleepObserver: NSObjectProtocol?
+    private var sleepCancellation: Task<Void, Never>?
+    private enum PowerState { case awake, asleep }
+    private var powerState = PowerState.awake
     private var feedbackID: UUID?
     private struct Record {
         var state: DictationState
@@ -61,6 +69,20 @@ import DictationMac
     }
     var hasInFlightDictation: Bool { !records.isEmpty || !insertionQueue.isEmpty || insertionTask != nil }
     var hasPendingDictations: Bool { hasInFlightDictation || (!recovery.isEmpty && !settings.historyEnabled) }
+    var menuIconState: MenuIconState {
+        if activeID != nil { return .recording }
+        if temporaryMessage != nil {
+            if noticeKind == .copied { return .copied }
+            if noticeKind == .error { return .error }
+        }
+        if !permissions.ready || permissions.isRepairing { return .permission }
+        if hotkeyError != nil { return .error }
+        if case .blocked = connection { return .error }
+        if connection != .ready { return .disconnected }
+        if connectionError != nil { return .error }
+        if records.values.contains(where: { $0.state == .transcribing || $0.state == .inserting }) { return .transcribing }
+        return .idle
+    }
     var overlayState: DictationState {
         if state == .inserting, records.filter({ $0.value.state == .inserting }).keys.allSatisfy({ postedInsertions.contains($0) }) { return .idle }
         return state
@@ -81,8 +103,8 @@ import DictationMac
         case .passed: break
         }
         if permissions.microphone != .authorized { return "Allow microphone access" }
+        if permissions.isRepairing { return "Refreshing Accessibility after rebuild…" }
         if !permissions.accessibility { return "Allow Accessibility access" }
-        if permissions.needsInputMonitoring && !permissions.inputMonitoring { return "Allow Input Monitoring access" }
         if paused { return "Resume dictation to continue" }
         if let hotkeyError { return hotkeyError }
         if !hotkey.isRunning { return "The hotkey is not ready. Choose Try again." }
@@ -127,7 +149,10 @@ import DictationMac
         permissions.changed = { [weak self] in self?.refreshPermissions() }
         permissions.startPolling()
         wakeObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in await self?.client.reconnectNow() }
+            MainActor.assumeIsolated { self?.didWake() }
+        }
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.willSleep() }
         }
         refreshPermissions()
         Task { await connect() }
@@ -145,22 +170,40 @@ import DictationMac
     }
     func refreshPermissions() {
         objectWillChange.send()
-        if permissions.accessibility, !paused {
-            if permissions.needsInputMonitoring && !permissions.inputMonitoring { hotkey.stop() }
+        if permissions.accessibility, !permissions.isRepairing, !paused, powerState == .awake {
             if !hotkey.isRunning { hotkey.configure(key: settings.hotkey, mode: settings.mode) }
             switch hotkey.start() {
-            case .running: hotkeyError = nil; permissions.recordTapSuccess()
+            case .running: hotkeyError = nil
             case .accessibilityRequired: hotkeyError = "Allow Accessibility access"
-            case .tapFailed:
-                permissions.recordTapFailure()
-                hotkeyError = "The global hotkey event tap could not be created. Check Input Monitoring, then choose Try again or relaunch."
+            case .monitorFailed:
+                hotkeyError = "The hotkey event monitors could not be started. Check Accessibility, then choose Try again."
             }
         } else {
             hotkey.stop()
             hotkeyError = nil
         }
         if !permissions.ready, activeID != nil { handle(.cancel, at: ProcessInfo.processInfo.systemUptime) }
-        capture.configure(uid: settings.microphoneUID, keepReady: permissions.ready && hotkey.isRunning && !paused && settings.keepMicrophoneReady)
+        capture.configure(uid: settings.microphoneUID, keepReady: permissions.ready && hotkey.isRunning && !paused && powerState == .awake && settings.keepMicrophoneReady)
+    }
+    private func willSleep() {
+        powerState = .asleep
+        if let id = activeID {
+            records.removeValue(forKey: id); activeID = nil
+            updateFeedback(.message("Canceled because the Mac went to sleep."), for: id)
+            log("dictation_canceled_for_sleep", ["dictation_id": id.uuidString])
+            sleepCancellation = Task { await client.cancel(id: id) }
+        }
+        limitTask?.cancel(); hotkey.resetGesture(); hotkey.stop(); level = 0
+        capture.suspend() // releases the input before returning from willSleep
+    }
+    private func didWake() {
+        powerState = .awake
+        refreshPermissions()
+        Task {
+            await sleepCancellation?.value
+            sleepCancellation = nil
+            await client.reconnectNow()
+        }
     }
     func apply(_ newSettings: AppSettings) {
         do {
@@ -168,7 +211,7 @@ import DictationMac
             let previous = settings; try settingsStore.save(next); settings = next
             if previous.hotkey != next.hotkey || previous.mode != next.mode { hotkey.configure(key: next.hotkey, mode: next.mode) }
             if previous.microphoneUID != next.microphoneUID || previous.keepMicrophoneReady != next.keepMicrophoneReady {
-                capture.configure(uid: next.microphoneUID, keepReady: permissions.ready && hotkey.isRunning && next.keepMicrophoneReady && !paused)
+                capture.configure(uid: next.microphoneUID, keepReady: permissions.ready && hotkey.isRunning && next.keepMicrophoneReady && !paused && powerState == .awake)
             }
             if !next.historyEnabled { clearHistory() }
             Task { do { try await client.updateSettings(next.transcription) } catch { notice(error.localizedDescription) } }
@@ -193,7 +236,7 @@ import DictationMac
     func handle(_ action: HotkeyGesture.Action, at time: TimeInterval) {
         switch action {
         case .begin(let mode):
-            guard !paused, !secureInput, permissions.ready, hotkey.isRunning, activeID == nil else { return }
+            guard !paused, !secureInput, powerState == .awake, permissions.ready, hotkey.isRunning, activeID == nil else { return }
             let id = UUID()
             var state = DictationState.idle; state.transition(.begin(mode))
             records[id] = Record(state: state, mode: mode, down: time)
@@ -222,9 +265,22 @@ import DictationMac
     }
     private func receiveAudio(_ event: AudioCaptureEvent) async {
         switch event {
-        case .began(let id, let down, let startup):
+        case .began(let id, let down):
+            // Retain canceled taps until ended so they still send clear. Sleep
+            // removes its record, so delayed capture events cannot revive it.
+            guard records[id] != nil else { return }
             await client.begin(id: id, at: down)
-            if startup > 0 { log("microphone_start", ["milliseconds": String(format: "%.1f", startup)]) }
+        case .startup(let id, let milliseconds):
+            log("microphone_start", ["dictation_id": id.uuidString, "milliseconds": String(format: "%.1f", milliseconds)])
+            if milliseconds > 150, activeID == id {
+                notice(String(format: "Microphone startup took %.0f ms. Enable Keep microphone ready in Settings to reduce startup delay; it keeps AirPods in headset mode.", milliseconds), kind: .information)
+                log("audio_warning", ["error_code": "slow_microphone_start", "dictation_id": id.uuidString])
+            }
+        case .firstBuffer(let id, let milliseconds):
+            var fields = ["dictation_id": id.uuidString]
+            if let milliseconds { fields["down_to_first_buffer_ms"] = String(format: "%.1f", milliseconds) }
+            else { fields["result"] = "no_buffer" }
+            log("microphone_first_buffer", fields)
         case .pcm(let id, let data, let level):
             guard let record = records[id], record.state != .idle else { return }
             records[id]?.bytes += data.count
@@ -240,7 +296,7 @@ import DictationMac
             }
             if record.state == .idle || record.bytes == 0 {
                 await client.cancel(id: id); records.removeValue(forKey: id)
-                if record.state != .idle { updateFeedback(.message("No speech"), for: id); notice("No speech") }
+                if record.state != .idle { updateFeedback(.message("No speech"), for: id); notice("No speech", kind: .information) }
             } else { await client.finish(id: id, at: up) }
         case .error(let id, let error):
             if let id {
@@ -296,7 +352,7 @@ import DictationMac
                 if text.isEmpty {
                     records[result.id]?.state.transition(.noSpeech); records.removeValue(forKey: result.id)
                     updateFeedback(.message("No speech"), for: result.id)
-                    notice("No speech"); logTiming(result.timing); continue
+                    notice("No speech", kind: .information); logTiming(result.timing); continue
                 }
                 records[result.id]?.state.transition(.completed(isOldest: true))
                 let entry = HistoryEntry(id: result.id, timestamp: Date(), text: text)
@@ -314,11 +370,15 @@ import DictationMac
                     if !hasSuccessfulDictation {
                         settingsStore.markSuccessfulDictation(); hasSuccessfulDictation = true
                     }
-                case .copied(let message), .clipboardUnavailable(let message):
+                case .copied(let message):
+                    recovery.insert(entry, at: 0)
+                    updateFeedback(.message(message), for: result.id)
+                    notice(message, kind: .copied)
+                case .clipboardUnavailable(let message):
                     recovery.insert(entry, at: 0)
                     updateFeedback(.message(message), for: result.id)
                     notice(message)
-                case .empty: updateFeedback(.message("No speech"), for: result.id); notice("No speech")
+                case .empty: updateFeedback(.message("No speech"), for: result.id); notice("No speech", kind: .information)
                 }
                 records[result.id]?.state.transition(.inserted); records.removeValue(forKey: result.id); postedInsertions.remove(result.id)
                 logTiming(result.timing)
@@ -344,11 +404,11 @@ import DictationMac
         catch { notice(error.localizedDescription) }
     }
     func copy(_ text: String) {
-        do { try SystemClipboard().write(text); notice("Copied to clipboard.") }
+        do { try SystemClipboard().write(text); notice("Copied to clipboard.", kind: .copied) }
         catch { notice(error.localizedDescription) }
     }
-    func notice(_ message: String) {
-        temporaryMessage = message; lastMessage = message
+    func notice(_ message: String, kind: NoticeKind = .error) {
+        noticeKind = kind; temporaryMessage = message; lastMessage = message
         noticeTask?.cancel()
         noticeTask = Task {
             try? await Task.sleep(nanoseconds: 3_000_000_000)
@@ -370,5 +430,6 @@ import DictationMac
         hotkey.stop(); capture.shutdown(); limitTask?.cancel()
         audioTask?.cancel(); clientTask?.cancel(); noticeTask?.cancel()
         if let wakeObserver { NSWorkspace.shared.notificationCenter.removeObserver(wakeObserver) }
+        if let sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver) }
     }
 }

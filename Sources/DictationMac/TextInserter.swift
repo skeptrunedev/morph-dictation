@@ -13,7 +13,8 @@ public struct ClipboardSnapshot: Equatable, Sendable {
     func write(_ text: String) throws
     func restore(_ snapshot: ClipboardSnapshot) throws
 }
-@MainActor public protocol PastePosting: AnyObject { func postPaste() -> Bool }
+public enum PastePostingResult { case posted, copied(String) }
+@MainActor public protocol PastePosting: AnyObject { func postPaste() -> PastePostingResult }
 
 @MainActor public final class SystemClipboard: ClipboardAccess {
     private let board: NSPasteboard
@@ -50,14 +51,59 @@ public struct ClipboardSnapshot: Equatable, Sendable {
 }
 @MainActor public final class SystemPastePoster: PastePosting {
     public init() {}
-    public func postPaste() -> Bool {
-        guard AXIsProcessTrusted(), !IsSecureEventInputEnabled(), NSWorkspace.shared.frontmostApplication != nil,
+    public func postPaste() -> PastePostingResult {
+        guard AXIsProcessTrusted(), !IsSecureEventInputEnabled(), NSWorkspace.shared.frontmostApplication != nil else {
+            return .copied("Copied. Press Cmd+V to paste.")
+        }
+        if focusedControlRejectsText() { return .copied("Copied") }
+        guard let key = KeyboardLayout.pasteKeyCode(),
               let source = CGEventSource(stateID: .hidSystemState),
-              let down = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: true),
-              let up = CGEvent(keyboardEventSource: source, virtualKey: 9, keyDown: false) else { return false }
+              let down = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: true),
+              let up = CGEvent(keyboardEventSource: source, virtualKey: key, keyDown: false) else {
+            return .copied("Copied. Press Cmd+V to paste.")
+        }
         down.flags = .maskCommand; up.flags = .maskCommand
         down.post(tap: .cghidEventTap); up.post(tap: .cghidEventTap)
-        return true
+        return .posted
+    }
+    private func focusedControlRejectsText() -> Bool {
+        let system = AXUIElementCreateSystemWide()
+        AXUIElementSetMessagingTimeout(system, 0.05)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(system, kAXFocusedUIElementAttribute as CFString, &value) == .success,
+              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return false }
+        // The CF type has been checked; no assumption about an app's AX tree.
+        let focused = unsafeBitCast(value, to: AXUIElement.self)
+        AXUIElementSetMessagingTimeout(focused, 0.05)
+        var roleValue: CFTypeRef?, editableValue: CFTypeRef?
+        let roleResult = AXUIElementCopyAttributeValue(focused, kAXRoleAttribute as CFString, &roleValue)
+        _ = AXUIElementCopyAttributeValue(focused, kAXIsEditableAttribute as CFString, &editableValue)
+        guard roleResult == .success, let role = roleValue as? String else { return false }
+        if editableValue as? Bool == true { return false }
+        // Unsupported AXIsEditable is common. A false value on a container
+        // (Electron/Firefox/terminals) is not evidence that paste should fail.
+        return [kAXButtonRole, kAXCheckBoxRole, kAXRadioButtonRole, kAXMenuItemRole].contains(role)
+    }
+}
+
+private enum KeyboardLayout {
+    static func pasteKeyCode() -> CGKeyCode? {
+        guard let retainedSource = TISCopyCurrentKeyboardLayoutInputSource() else { return nil }
+        let source = retainedSource.takeRetainedValue()
+        guard let property = TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData) else { return nil }
+        let data = Unmanaged<CFData>.fromOpaque(property).takeUnretainedValue()
+        guard let bytes = CFDataGetBytePtr(data), CFDataGetLength(data) >= MemoryLayout<UCKeyboardLayout>.size else { return nil }
+        let layout = UnsafeRawPointer(bytes).assumingMemoryBound(to: UCKeyboardLayout.self)
+        // Translate with Command held, including Dvorak–QWERTY Command layouts.
+        for key in UInt16(0)..<128 {
+            var deadKeys: UInt32 = 0
+            var length = 0
+            var characters = [UniChar](repeating: 0, count: 4)
+            let status = UCKeyTranslate(layout, key, UInt16(kUCKeyActionDown), UInt32(cmdKey >> 8), UInt32(LMGetKbdType()),
+                                        OptionBits(kUCKeyTranslateNoDeadKeysMask), &deadKeys, characters.count, &length, &characters)
+            if status == noErr, length == 1, characters[0] == 0x76 || characters[0] == 0x56 { return key }
+        }
+        return nil // No guessed physical key when the layout cannot supply V.
     }
 }
 public enum InsertionOutcome: Equatable, Sendable {
@@ -69,7 +115,6 @@ public enum InsertionOutcome: Equatable, Sendable {
 @MainActor public final class TextInserter {
     private let clipboard: ClipboardAccess
     private let poster: PastePosting
-    private let wait: @MainActor () async -> Void
     private struct Pending {
         let text: String
         let trailingSpace: Bool
@@ -78,8 +123,8 @@ public enum InsertionOutcome: Equatable, Sendable {
     }
     private var pending: [Pending] = []
     private var worker: Task<Void, Never>?
-    public init(clipboard: ClipboardAccess, poster: PastePosting, wait: @escaping @MainActor () async -> Void = { try? await Task.sleep(nanoseconds: 250_000_000) }) {
-        self.clipboard = clipboard; self.poster = poster; self.wait = wait
+    public init(clipboard: ClipboardAccess, poster: PastePosting) {
+        self.clipboard = clipboard; self.poster = poster
     }
     public func insert(_ text: String, trailingSpace: Bool, posted: @escaping @MainActor (TimeInterval) -> Void = { _ in }) async -> InsertionOutcome {
         await withCheckedContinuation { continuation in
@@ -108,10 +153,10 @@ public enum InsertionOutcome: Equatable, Sendable {
         }
         do { try clipboard.write(text) } catch { return .clipboardUnavailable(error.localizedDescription) }
         let version = clipboard.changeCount
-        guard poster.postPaste() else { return .copied("Copied. Press Cmd+V to paste.") }
+        if case .copied(let message) = poster.postPaste() { return .copied(message) }
         let postedAt = ProcessInfo.processInfo.systemUptime
         request.posted(postedAt)
-        await wait()
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
         guard clipboard.changeCount == version else { return .inserted(at: postedAt, clipboardRestored: false) }
         do { try clipboard.restore(snapshot); return .inserted(at: postedAt, clipboardRestored: true) }
         catch {

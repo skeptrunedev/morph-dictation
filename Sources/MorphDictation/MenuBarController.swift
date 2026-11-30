@@ -6,16 +6,15 @@ import DictationMac
 
 @MainActor final class MenuBarController: NSObject, NSMenuDelegate {
     private let model: AppModel
-    private let applicationBundle: ApplicationBundle
-    private var relaunchHelper: Process?
     private let item: NSStatusItem
     private let menu = NSMenu()
     private var observation: AnyCancellable?
+    private var recordingTimer: Timer?
+    private var recordingBright = true
     private var settingsWindow: NSWindow?
     private var setupWindow: NSWindow?
-    init(model: AppModel, applicationBundle: ApplicationBundle) {
+    init(model: AppModel) {
         self.model = model
-        self.applicationBundle = applicationBundle
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         super.init()
         installApplicationMenu()
@@ -25,14 +24,29 @@ import DictationMac
     }
     private func updateIcon() {
         let symbol: String
-        switch model.state {
+        switch model.menuIconState {
         case .recording: symbol = "mic.fill"
-        case .transcribing, .inserting: symbol = "ellipsis.bubble"
+        case .transcribing: symbol = "ellipsis.bubble"
+        case .permission: symbol = "lock.fill"
+        case .copied: symbol = "checkmark.circle"
         case .error: symbol = "exclamationmark.circle"
-        case .idle:
-            if model.paused || model.secureInput { symbol = "pause.circle" }
-            else if case .blocked = model.connection { symbol = "exclamationmark.circle" }
-            else { symbol = model.connection == .ready ? "waveform" : "wifi.slash" }
+        case .disconnected: symbol = "wifi.slash"
+        case .idle: symbol = model.paused || model.secureInput ? "pause.circle" : "waveform"
+        }
+        if model.menuIconState == .recording {
+            if recordingTimer == nil {
+                let timer = Timer(timeInterval: 0.45, repeats: true) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self else { return }
+                        self.recordingBright.toggle()
+                        self.item.button?.alphaValue = self.recordingBright ? 1 : 0.4
+                    }
+                }
+                recordingTimer = timer; RunLoop.main.add(timer, forMode: .common)
+            }
+        } else {
+            recordingTimer?.invalidate(); recordingTimer = nil
+            recordingBright = true; item.button?.alphaValue = 1
         }
         item.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Morph Dictation: \(model.status)")
         item.button?.image?.isTemplate = true
@@ -77,7 +91,7 @@ import DictationMac
     @objc func showSetup() {
         if setupWindow == nil {
             setupWindow = window(title: "Morph Dictation", content: SetupView(model: model, permissions: model.permissions,
-                settings: { [weak self] in self?.showSettings() }, relaunch: { [weak self] in self?.relaunch() }))
+                settings: { [weak self] in self?.showSettings() }))
             setupWindow?.styleMask.insert(.resizable)
             setupWindow?.minSize = NSSize(width: 620, height: 500)
             let availableHeight = (NSScreen.main?.visibleFrame.height ?? 800) - 80
@@ -126,32 +140,5 @@ import DictationMac
             return alert.runModal() == .alertSecondButtonReturn
         }
         return true
-    }
-    private func relaunch() {
-        guard relaunchHelper == nil, confirmDiscardingPending(action: "Relaunch") else { return }
-        let helper = Process(), acknowledgement = Pipe()
-        helper.executableURL = applicationBundle.relaunchHelperURL
-        helper.arguments = [String(getpid()), applicationBundle.url.path]
-        helper.standardOutput = acknowledgement
-        helper.standardError = acknowledgement
-        do { try helper.run() }
-        catch { model.notice("Relaunch failed: \(error.localizedDescription)"); return }
-        relaunchHelper = helper
-        Task {
-            do {
-                // Reading is off the main thread. Quit only once the helper has
-                // registered NOTE_EXIT for this PID; it cannot open an app yet.
-                let message = try await Task.detached {
-                    try acknowledgement.fileHandleForReading.read(upToCount: 6)
-                }.value
-                guard message == Data("READY\n".utf8) else {
-                    throw DictationError.local("The relaunch helper could not monitor this process. The app has stayed open; quit and open it manually.", code: "relaunch_failed")
-                }
-                NSApp.terminate(nil)
-            } catch {
-                relaunchHelper = nil
-                model.notice("Relaunch failed: \(error.localizedDescription)")
-            }
-        }
     }
 }
