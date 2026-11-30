@@ -87,8 +87,8 @@ import DictationCore
     @objc private func reconnect() { Task { await model.client.reconnectNow() } }
     @objc private func quit() {
         if model.hasPendingDictations {
-            let alert = NSAlert(); alert.messageText = "Quit while dictation is active?"
-            alert.informativeText = "Unfinished audio is held only in memory and will be discarded."
+            let alert = NSAlert(); alert.messageText = "Quit with unfinished or unsaved dictation?"
+            alert.informativeText = "Unfinished audio and recovery transcripts with History off are held only in memory and will be discarded."
             alert.addButton(withTitle: "Keep dictating"); alert.addButton(withTitle: "Quit")
             guard alert.runModal() == .alertSecondButtonReturn else { return }
         }

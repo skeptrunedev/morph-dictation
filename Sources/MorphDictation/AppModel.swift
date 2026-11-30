@@ -54,7 +54,7 @@ import DictationMac
         if records.values.contains(where: { $0.state == .transcribing }) { return .transcribing }
         return .idle
     }
-    var hasPendingDictations: Bool { !records.isEmpty || !insertionQueue.isEmpty || insertionTask != nil }
+    var hasPendingDictations: Bool { !records.isEmpty || !insertionQueue.isEmpty || insertionTask != nil || (!recovery.isEmpty && !settings.historyEnabled) }
     var overlayState: DictationState {
         if state == .inserting, records.filter({ $0.value.state == .inserting }).keys.allSatisfy({ postedInsertions.contains($0) }) { return .idle }
         return state
