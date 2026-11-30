@@ -11,6 +11,7 @@ public enum AudioCaptureEvent: Sendable {
     case ended(UUID, up: TimeInterval)
     case error(UUID?, DictationError)
     case deviceChanged
+    case log(String, [String: String])
 }
 
 /// Resamples hardware buffers and emits the same PCM chunks used by the client.
@@ -23,8 +24,14 @@ public final class CaptureProcessor {
     public init(format: AVAudioFormat, emit: @escaping (Data, Double) -> Void) throws {
         converter = try PCMConverter(input: format); self.emit = emit
     }
-    public func consume(_ buffer: AVAudioPCMBuffer) throws { process(try converter.convert(buffer)) }
+    public func consume(_ buffer: AVAudioPCMBuffer) throws {
+        // Hardware can change format before its notification reaches control.
+        // Preserve this buffer and the existing PCM chunker's partial output.
+        try changeFormat(buffer.format)
+        process(try converter.convert(buffer))
+    }
     public func changeFormat(_ format: AVAudioFormat) throws {
+        guard !format.isEqual(converter.inputFormat) else { return }
         process(try converter.finish())
         converter = try PCMConverter(input: format)
     }
@@ -37,6 +44,19 @@ public final class CaptureProcessor {
         level = PCMConverter.rms(pcm, previous: level)
         for chunk in chunker.append(pcm) { emit(chunk, level) }
     }
+}
+
+/// Serializes copying/enqueueing a tap buffer with retiring its input. Once
+/// close() returns, a processing-queue barrier drains every accepted old buffer;
+/// none can arrive behind the new converter and be discarded as a stale generation.
+private final class TapDelivery: @unchecked Sendable {
+    private let lock = NSLock()
+    private var accepting = true
+    func submit(_ body: () -> Void) {
+        lock.lock(); defer { lock.unlock() }
+        if accepting { body() }
+    }
+    func close() { lock.lock(); accepting = false; lock.unlock() }
 }
 
 public final class MicrophoneCapture: @unchecked Sendable {
@@ -54,7 +74,15 @@ public final class MicrophoneCapture: @unchecked Sendable {
         var reported = false
     }
     private var timing: CaptureTiming? // processing queue only
-    private var inputGeneration: UUID? // processing queue only
+    private struct InputConfiguration {
+        let device: AudioInputDevice
+        let format: AVAudioFormat
+        let hardware: InputHardwareFormat
+    }
+    private var inputConfiguration: InputConfiguration? // control queue only
+    private var engineGeneration: UUID?
+    private var tapDelivery: TapDelivery?
+    private var knownDevices: [AudioInputDevice] = []
     private var configurationObserver: NSObjectProtocol?
     private var deviceObserver: AudioDeviceObserver?
     private var selectedUID: String?
@@ -63,7 +91,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
     public init() {
         let channel = AsyncStream<AudioCaptureEvent>.makeStream()
         events = channel.stream; output = channel.continuation
-        deviceObserver = AudioDeviceObserver(queue: control) { [weak self] in self?.rebuild() }
+        deviceObserver = AudioDeviceObserver(queue: control) { [weak self] change in self?.refreshInput(reason: change.rawValue) }
     }
     deinit {
         if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver) }
@@ -72,7 +100,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
         control.async {
             let changed = uid != self.selectedUID
             self.selectedUID = uid; self.keepReady = keepReady
-            if changed { self.rebuild() }
+            if changed { self.refreshInput(reason: "selected_input") }
             if case .ready = self.mode, !keepReady { self.destroyEngine(); self.mode = .stopped }
             // Keeping ready only starts after the user has granted microphone access.
             if case .stopped = self.mode, keepReady, AVCaptureDevice.authorizationStatus(for: .audio) == .authorized {
@@ -100,15 +128,22 @@ public final class MicrophoneCapture: @unchecked Sendable {
                     }
                     self.mode = .recording(id)
                     try engine.start()
+                    try self.updateStartedFormat(engine)
                     let elapsed = (ProcessInfo.processInfo.systemUptime - start) * 1000
                     self.output.yield(.startup(id, milliseconds: elapsed))
                 } catch {
-                    self.mode = .stopped; self.destroyEngine()
-                    self.processing.sync {
-                        if self.timing == nil { self.output.yield(.firstBuffer(id, milliseconds: nil)) }
-                        self.finishTiming(); self.processor = nil
+                    if case .recording = self.mode {
+                        // Startup may have delivered buffers before a subsequent
+                        // hardware-format query failed. Finish that audio too.
+                        self.finishAfterFailure(error)
+                    } else {
+                        self.mode = .stopped; self.destroyEngine()
+                        self.processing.sync {
+                            if self.timing == nil { self.output.yield(.firstBuffer(id, milliseconds: nil)) }
+                            self.finishTiming(); self.processor = nil
+                        }
+                        self.report(error, id: id)
                     }
-                    self.report(error, id: id)
                 }
                 return
             }
@@ -120,8 +155,7 @@ public final class MicrophoneCapture: @unchecked Sendable {
                 self.output.yield(.ended(id, up: up)); return
             }
             // Stop delivery first, then drain all buffers already copied from the tap.
-            self.engine?.stop()
-            if self.tapInstalled { self.engine?.inputNode.removeTap(onBus: 0); self.tapInstalled = false }
+            self.stopInputDelivery()
             self.processing.sync {
                 do { try self.processor?.finish() } catch { self.report(error, id: id) }
                 self.processor = nil; self.finishTiming()
@@ -149,49 +183,124 @@ public final class MicrophoneCapture: @unchecked Sendable {
     private func prepareEngine(start: Bool = true) throws {
         let engine = AVAudioEngine()
         self.engine = engine // teardown also owns partially prepared engines
-        try AudioDevices.select(uid: selectedUID, engine: engine)
+        let devices = AudioDevices.inputs()
+        updateDeviceList(devices)
+        let device = try AudioDevices.resolve(uid: selectedUID, devices: devices)
+        try AudioDevices.select(device, engine: engine)
         let input = engine.inputNode
         let format = input.inputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
             throw DictationError.local("No microphone is available. Connect a microphone or choose System Default.", code: "microphone_unavailable")
         }
         let generation = UUID()
-        processing.sync { inputGeneration = generation }
+        engineGeneration = generation
+        inputConfiguration = InputConfiguration(device: device, format: format, hardware: try AudioDevices.hardwareFormat(deviceID: device.deviceID))
+        let delivery = TapDelivery(); tapDelivery = delivery
         // Plain hardware input: never enable voice processing.
         input.installTap(onBus: 0, bufferSize: AVAudioFrameCount(format.sampleRate / 100), format: format) { [weak self] buffer, _ in
             let capturedAt = ProcessInfo.processInfo.systemUptime
-            guard let self, let copy = Self.copy(buffer) else { return }
-            self.processing.async {
-                guard self.inputGeneration == generation, let timing = self.timing,
-                      capturedAt >= timing.down, copy.frameLength > 0 else { return }
-                if !timing.reported {
-                    self.timing?.reported = true
-                    self.output.yield(.firstBuffer(timing.id, milliseconds: (capturedAt - timing.down) * 1000))
+            guard let self else { return }
+            delivery.submit {
+                guard let copy = Self.copy(buffer) else {
+                    self.report(DictationError.local("Could not copy a microphone buffer.", code: "audio_allocation_failed"), id: nil)
+                    return
                 }
-                do { try self.processor?.consume(copy) } catch { self.report(error, id: nil) }
+                self.processing.async {
+                    guard let timing = self.timing, capturedAt >= timing.down, copy.frameLength > 0 else { return }
+                    if !timing.reported {
+                        self.timing?.reported = true
+                        self.output.yield(.firstBuffer(timing.id, milliseconds: (capturedAt - timing.down) * 1000))
+                    }
+                    do { try self.processor?.consume(copy) } catch { self.report(error, id: nil) }
+                }
             }
         }
         tapInstalled = true
         configurationObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: nil) { [weak self] _ in
-            self?.control.async { [weak self] in self?.rebuild() }
+            self?.control.async { [weak self] in
+                guard let self else { return }
+                guard self.engineGeneration == generation else {
+                    self.output.yield(.log("audio_configuration_notification", ["reason": "engine_configuration", "result": "retired_engine"]))
+                    return
+                }
+                self.refreshInput(reason: "engine_configuration")
+            }
         }
         engine.prepare()
-        if start { try engine.start() }
+        if start { try engine.start(); try updateStartedFormat(engine) }
     }
-    private func destroyEngine() {
-        if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver); self.configurationObserver = nil }
+    private func updateStartedFormat(_ engine: AVAudioEngine) throws {
+        if let configuration = inputConfiguration {
+            // Starting Bluetooth input can itself negotiate a new hardware
+            // format. Compare later notifications against that settled start,
+            // not against the pre-start format and another restart loop.
+            inputConfiguration = InputConfiguration(device: configuration.device, format: engine.inputNode.inputFormat(forBus: 0),
+                hardware: try AudioDevices.hardwareFormat(deviceID: configuration.device.deviceID))
+        }
+    }
+    private func stopInputDelivery() {
         engine?.stop()
         if tapInstalled { engine?.inputNode.removeTap(onBus: 0); tapInstalled = false }
+        tapDelivery?.close(); tapDelivery = nil
+        processing.sync {} // including copies that were in flight when stop began
+    }
+    private func destroyEngine() {
+        engineGeneration = nil
+        if let configurationObserver { NotificationCenter.default.removeObserver(configurationObserver); self.configurationObserver = nil }
+        stopInputDelivery()
         engine?.reset()
         if let unit = engine?.inputNode.audioUnit {
             AudioOutputUnitStop(unit)
             AudioUnitUninitialize(unit)
         }
-        processing.sync { inputGeneration = nil }
-        engine = nil
+        engine = nil; inputConfiguration = nil
+    }
+    private func updateDeviceList(_ devices: [AudioInputDevice]) {
+        guard devices != knownDevices else { return }
+        knownDevices = devices; output.yield(.deviceChanged)
+    }
+    private func refreshInput(reason: String) {
+        let devices = AudioDevices.inputs()
+        updateDeviceList(devices)
+        guard let engine, let previous = inputConfiguration else { return }
+        do {
+            let desired = try AudioDevices.resolve(uid: selectedUID, devices: devices)
+            // Default-device/list notifications are hints. An unrelated device
+            // arriving does not justify tearing down a healthy selected input.
+            let targetChanged = desired.id != previous.device.id || desired.deviceID != previous.device.deviceID
+            let hardware = try AudioDevices.hardwareFormat(deviceID: desired.deviceID)
+            if targetChanged {
+                output.yield(.log("audio_device_changed", ["reason": reason, "result": "device",
+                    "previous_device_id": String(previous.device.deviceID), "device_id": String(desired.deviceID),
+                    "previous_hardware_format": previous.hardware.summary, "hardware_format": hardware.summary]))
+                rebuild(); return
+            }
+            let currentID = try AudioDevices.currentInputID(engine: engine)
+            let format = engine.inputNode.inputFormat(forBus: 0)
+            guard currentID != previous.device.deviceID || hardware != previous.hardware || !format.isEqual(previous.format) else {
+                output.yield(.log("audio_configuration_notification", ["reason": reason, "result": "unchanged_input"]))
+                if !engine.isRunning {
+                    // AVAudioEngine also stops for output-side changes. Resume
+                    // the existing graph/tap/converter when input is unchanged.
+                    try engine.start(); try updateStartedFormat(engine)
+                    output.yield(.log("audio_engine_resumed", ["reason": reason]))
+                }
+                return
+            }
+            output.yield(.log("audio_device_changed", ["reason": reason, "result": "input_format_or_route",
+                "previous_device_id": String(previous.device.deviceID), "device_id": String(desired.deviceID),
+                "previous_hardware_format": previous.hardware.summary, "hardware_format": hardware.summary,
+                "previous_sample_rate": String(previous.format.sampleRate), "sample_rate": String(format.sampleRate),
+                "previous_channels": String(previous.format.channelCount), "channels": String(format.channelCount)]))
+            rebuild()
+        } catch {
+            output.yield(.log("audio_configuration_probe_failed", ["reason": reason, "error_code": (error as? DictationError)?.code ?? "audio_device_query_failed"]))
+            // A transient read failure is not evidence of a changed input.
+            // If hardware has stopped, finish the captured audio explicitly.
+            if !engine.isRunning { finishAfterFailure(error) }
+        }
     }
     private func rebuild() {
-        guard engine != nil else { output.yield(.deviceChanged); return }
         let previous = mode
         destroyEngine()
         do {
@@ -200,17 +309,23 @@ public final class MicrophoneCapture: @unchecked Sendable {
                 try processing.sync { try processor?.changeFormat(format) }
             }
             try engine?.start()
-            output.yield(.deviceChanged)
+            if let engine { try updateStartedFormat(engine) }
         } catch {
-            destroyEngine()
-            // Preserve processor tail and all PCM already sent to the coordinator.
-            if case .recording(let id) = previous {
-                processing.sync { try? processor?.finish(); processor = nil; finishTiming() }
-                output.yield(.ended(id, up: ProcessInfo.processInfo.systemUptime))
-                report(error, id: nil)
-            } else { report(error, id: nil) }
-            mode = .stopped
+            finishAfterFailure(error)
         }
+    }
+    private func finishAfterFailure(_ error: Error) {
+        let previous = mode
+        destroyEngine()
+        // Preserve the resampler tail, the partial 100 ms chunk, and sent PCM.
+        if case .recording(let id) = previous {
+            processing.sync {
+                do { try processor?.finish() } catch { report(error, id: nil) }
+                processor = nil; finishTiming()
+            }
+            output.yield(.ended(id, up: ProcessInfo.processInfo.systemUptime))
+        }
+        mode = .stopped; report(error, id: nil)
     }
     private func finishTiming() {
         if let timing, !timing.reported { output.yield(.firstBuffer(timing.id, milliseconds: nil)) }

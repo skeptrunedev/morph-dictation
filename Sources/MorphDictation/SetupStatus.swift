@@ -2,10 +2,12 @@ import Foundation
 import DictationCore
 
 enum KeyCheck: Equatable {
-    case missing, checking, passed, failed(String)
+    case missing, waitingForKeychain, checking, passed, failed(String)
+    var isBusy: Bool { self == .waitingForKeychain || self == .checking }
     var message: String {
         switch self {
         case .missing: return "Add your API key"
+        case .waitingForKeychain: return "Waiting for Keychain access… Approve or deny the macOS Keychain prompt if shown."
         case .checking: return "Testing connection…"
         case .passed: return "OK — live connection verified"
         case .failed(let message): return message

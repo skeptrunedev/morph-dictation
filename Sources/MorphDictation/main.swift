@@ -72,18 +72,15 @@ import DictationMac
         }
         // Headless credential bootstrap runs before NSApplication is created.
         if CommandLine.arguments.contains("--store-key-stdin") {
-            do {
-                let input = FileHandle.standardInput.readDataToEndOfFile()
-                guard let key = String(data: input, encoding: .utf8) else { exit(1) }
-                try KeychainStore.save(key)
-                print("API key stored in macOS Keychain.")
-            } catch { fputs("\(error.localizedDescription)\n", stderr); exit(1) }
-            return
+            let input = FileHandle.standardInput.readDataToEndOfFile()
+            guard let key = String(data: input, encoding: .utf8) else { exit(1) }
+            runKeychainCommand {
+                try await KeychainStore.save(key)
+                return "API key stored in macOS Keychain."
+            }
         }
         if CommandLine.arguments.contains("--check-key") {
-            do { print(try KeychainStore.load() == nil ? "No saved key" : "Keychain key available") }
-            catch { fputs("\(error.localizedDescription)\n", stderr); exit(1) }
-            return
+            runKeychainCommand { try await KeychainStore.load() == nil ? "No saved key" : "Keychain key available" }
         }
         let delegate = AppDelegate(applicationBundle: applicationBundle)
         let lease: InstanceLock
@@ -94,5 +91,14 @@ import DictationMac
         let app = NSApplication.shared
         app.delegate = delegate
         withExtendedLifetime((delegate, lease)) { app.run() }
+    }
+    private static func runKeychainCommand(_ operation: @escaping @Sendable () async throws -> String) -> Never {
+        Task.detached {
+            do { print(try await operation()); fflush(stdout); exit(0) }
+            catch { fputs("\(error.localizedDescription)\n", stderr); exit(1) }
+        }
+        // Keep the CLI process alive without putting Security on the main
+        // thread. The normal GUI retains its synchronous AppKit run-loop entry.
+        dispatchMain()
     }
 }

@@ -13,7 +13,7 @@ import DictationMac
         if arguments.contains("--store-key-stdin") {
             let input = FileHandle.standardInput.readDataToEndOfFile()
             guard let key = String(data: input, encoding: .utf8) else { throw DictationError.local("Invalid key input.", code: "invalid_key_input") }
-            try KeychainStore.save(key)
+            try await KeychainStore.save(key)
             print("API key stored in Keychain."); return
         }
         guard let path = arguments.first, !path.hasPrefix("--") else {
@@ -22,7 +22,7 @@ import DictationMac
         let key: String
         if arguments.contains("--key-stdin") {
             key = String(data: FileHandle.standardInput.readDataToEndOfFile(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        } else { key = try KeychainStore.load() ?? "" }
+        } else { key = try await KeychainStore.load() ?? "" }
         guard !key.isEmpty else { throw DictationError.local("No Morph key in Keychain. Use --key-stdin with a secure input pipe.", code: "missing_api_key") }
         let pcm = try PCMConverter.readWAV(URL(fileURLWithPath: path))
         guard !pcm.isEmpty else { throw DictationError.local("WAV contains no audio.", code: "empty_wav") }

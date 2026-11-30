@@ -59,6 +59,7 @@ enum NoticeKind { case information, copied, error }
     private var previews: [UUID: LivePreviewSession] = [:]
     private var previewTasks: [UUID: Task<Void, Never>] = [:]
     private var pendingPreviewTiming: [UUID: TimeInterval] = [:]
+    private var isShuttingDown = false
     private struct Record {
         var state: DictationState
         var mode: RecordingMode
@@ -108,6 +109,7 @@ enum NoticeKind { case information, copied, error }
     var setupPreview: String { setupPreviewID.flatMap { records[$0]?.previewText } ?? "" }
     var keyTestStatus: String { keyCheck.message }
     var connectionStatus: String {
+        if keyCheck == .waitingForKeychain { return keyCheck.message }
         if let connectionError { return connectionError }
         if case .blocked(let error) = connection { return error.localizedDescription }
         if connection == .ready { return "Connected" }
@@ -117,6 +119,7 @@ enum NoticeKind { case information, copied, error }
     private var missingRequirement: String? {
         switch keyCheck {
         case .missing: return "Add your API key"
+        case .waitingForKeychain: return "Waiting for Keychain access…"
         case .checking: return "Testing your API key…"
         case .failed(let message): return message
         case .passed: break
@@ -177,13 +180,18 @@ enum NoticeKind { case information, copied, error }
         Task { await connect() }
     }
     func connect() async {
-        keyCheck = .checking; connectionError = nil; previewKey = ""
+        guard !keyCheck.isBusy, !isShuttingDown else { return }
+        keyCheck = .waitingForKeychain; connectionError = nil; previewKey = ""
         do {
-            guard let key = try KeychainStore.load() else { keySuffix = ""; keyCheck = .missing; return }
+            let storedKey = try await KeychainStore.load(allowInteraction: true)
+            guard !isShuttingDown else { return }
+            guard let key = storedKey else { keySuffix = ""; keyCheck = .missing; return }
             keySuffix = String(key.suffix(4))
-            previewKey = key
+            previewKey = key; keyCheck = .checking
             try await client.start(key: key, settings: settings.transcription)
+            if isShuttingDown { await client.stop() }
         } catch {
+            guard !isShuttingDown else { return }
             keyCheck = .failed(error.localizedDescription); connectionError = error.localizedDescription
             notice(error.localizedDescription)
         }
@@ -224,7 +232,7 @@ enum NoticeKind { case information, copied, error }
         Task {
             await sleepCancellation?.value
             sleepCancellation = nil
-            await client.reconnectNow()
+            await client.reconnectNow(reason: .wake)
         }
     }
     func apply(_ newSettings: AppSettings) {
@@ -243,18 +251,27 @@ enum NoticeKind { case information, copied, error }
             Task { do { try await client.updateSettings(next.transcription) } catch { notice(error.localizedDescription) } }
         } catch { notice(error.localizedDescription) }
     }
-    @discardableResult func saveKey(_ key: String) -> Bool {
+    @discardableResult func saveKey(_ key: String) async -> Bool {
+        guard !keyCheck.isBusy, !isShuttingDown else { return false }
+        keyCheck = .waitingForKeychain; connectionError = nil
         do {
-            try KeychainStore.save(key, allowInteraction: true)
-            keySuffix = String(key.trimmingCharacters(in: .whitespacesAndNewlines).suffix(4))
+            try await KeychainStore.save(key, allowInteraction: true)
+            guard !isShuttingDown else { return false }
+            let savedKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+            keySuffix = String(savedKey.suffix(4)); previewKey = savedKey
             keyCheck = .checking
-            Task { await connect() }
+            // The saved value is already in memory; don't request Keychain a
+            // second time just to start the live connection test.
+            try await client.start(key: savedKey, settings: settings.transcription)
+            if isShuttingDown { await client.stop(); return false }
             return true
-        } catch { keyCheck = .failed(error.localizedDescription); notice(error.localizedDescription); return false }
+        } catch {
+            guard !isShuttingDown else { return false }
+            keyCheck = .failed(error.localizedDescription); notice(error.localizedDescription); return false
+        }
     }
     func testKey() {
-        guard !hasInFlightDictation else { return }
-        keyCheck = .checking
+        guard !hasInFlightDictation, !keyCheck.isBusy, !isShuttingDown else { return }
         // The live session is the test: OK is shown only after session.updated.
         Task { await connect() }
     }
@@ -342,7 +359,8 @@ enum NoticeKind { case information, copied, error }
             }
             updateFeedback(.message(error.localizedDescription), for: id)
             notice(error.userMessage); log("audio_error", ["error_code": error.code])
-        case .deviceChanged: devices = AudioDevices.inputs(); log("audio_device_changed")
+        case .deviceChanged: devices = AudioDevices.inputs()
+        case .log(let event, let fields): log(event, fields)
         }
     }
     private func receiveClient(_ event: ClientEvent) async {
@@ -351,14 +369,15 @@ enum NoticeKind { case information, copied, error }
             connection = state
             switch state { case .disconnected, .connecting, .blocked: acknowledgedTranscription = nil; default: break }
             if state == .ready {
-                keyCheck = .passed; connectionError = nil
+                if keyCheck != .waitingForKeychain { keyCheck = .passed; connectionError = nil }
                 if let id = activeID { updateFeedback(.listening, for: id) }
                 else if let id = feedbackID, let record = records[id], record.state == .transcribing || record.state == .inserting {
                     updateFeedback(.transcribing, for: id)
                 }
             }
             if case .blocked(let error) = state {
-                keyCheck = .failed(error.localizedDescription); connectionError = error.localizedDescription
+                if keyCheck != .waitingForKeychain { keyCheck = .failed(error.localizedDescription) }
+                connectionError = error.localizedDescription
             }
         case .settingsApplied(let settings): acknowledgedTranscription = settings
         case .log(let type, let fields): log(type, fields)
@@ -375,7 +394,7 @@ enum NoticeKind { case information, copied, error }
         case .error(let error):
             if connection != .ready || error.isFatalConnection {
                 connectionError = error.localizedDescription
-                if keyCheck != .passed { keyCheck = .failed(error.localizedDescription) }
+                if keyCheck != .passed, keyCheck != .waitingForKeychain { keyCheck = .failed(error.localizedDescription) }
             }
             updateFeedback(.message(error.localizedDescription))
             notice(error.userMessage); log("server_error", ["error_code": error.code])
@@ -508,6 +527,9 @@ enum NoticeKind { case information, copied, error }
         await client.stop()
     }
     func shutdown() {
+        // A pending Keychain prompt is not part of shutdown. A late result is
+        // ignored and can never restart the socket after Quit has begun.
+        isShuttingDown = true
         hotkey.stop(); capture.shutdown(); limitTask?.cancel()
         for id in Array(pendingPreviewTiming.keys) { finishPreviewTiming(id, reason: "shutdown") }
         for preview in previews.values { preview.close() }

@@ -23,16 +23,20 @@ struct APIKeyEntry: View {
                     if let copied = NSPasteboard.general.string(forType: .string) { draft.key = copied; keyFocused = true }
                 }
                 Button("Save") {
-                    if model.saveKey(draft.key) {
-                        draft.key = ""; keyFocused = false
-                        NSApp.keyWindow?.makeFirstResponder(nil)
+                    let key = draft.key
+                    Task {
+                        if await model.saveKey(key) {
+                            draft.key = ""; keyFocused = false
+                            NSApp.keyWindow?.makeFirstResponder(nil)
+                        }
                     }
                 }
                 .disabled(draft.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
+            }.disabled(model.keyCheck.isBusy)
             HStack(alignment: .top) {
                 Button("Test connection") { keyFocused = false; model.testKey() }
-                    .disabled(model.keySuffix.isEmpty || model.keyCheck == .checking || model.hasInFlightDictation)
+                    .disabled(model.keySuffix.isEmpty || model.keyCheck.isBusy || model.hasInFlightDictation)
+                if model.keyCheck == .waitingForKeychain { ProgressView().controlSize(.small) }
                 Text(model.keyTestStatus).font(.callout).textSelection(.enabled)
                     .foregroundStyle(model.keyCheck == .passed ? Color.green : Color.primary)
             }

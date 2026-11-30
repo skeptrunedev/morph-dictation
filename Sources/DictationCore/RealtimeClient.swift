@@ -4,6 +4,10 @@ import Network
 public enum ConnectionState: Equatable, Sendable {
     case disconnected, connecting, configuring, ready, blocked(DictationError)
 }
+public enum ReconnectReason: String, Sendable {
+    case manual = "Reconnect requested from menu."
+    case wake = "Mac woke from sleep."
+}
 public struct TranscriptResult: Sendable {
     public let id: UUID
     public let itemID: String
@@ -65,7 +69,21 @@ public actor RealtimeClient {
     private var running = false
     private var reconnectAttempt = 0
     private var monitor: NWPathMonitor?
-    private var lastPath: String?
+    private struct PathSnapshot: Sendable {
+        let status: NWPath.Status
+        let interfaceIndex: Int?
+        init(_ path: NWPath) {
+            status = path.status
+            // availableInterfaces is preference ordered. Restrict it to the
+            // type actually used by this path; unrelated VPN/interface entries
+            // and expense/constraint flag updates do not identify a route change.
+            interfaceIndex = path.availableInterfaces.first(where: { path.usesInterfaceType($0.type) })?.index
+        }
+    }
+    private var lastPath: PathSnapshot?
+    private var pathTask: Task<Void, Never>?
+    private var pathUpdates: AsyncStream<PathSnapshot>.Continuation?
+    private var monitorID = UUID()
     private let enableMonitoring: Bool
     private let reconnectJitter: @Sendable () -> Double
     private static let endpoint = "wss://api.morphllm.com/v1/realtime?intent=transcription&model=morph-transcribe"
@@ -88,9 +106,17 @@ public actor RealtimeClient {
         self.key = key; running = true
         if enableMonitoring && monitor == nil {
             let monitor = NWPathMonitor()
-            monitor.pathUpdateHandler = { [weak self] path in
-                let signature = "\(path.status)-\(path.availableInterfaces.map { $0.name }.sorted().joined(separator: ","))-\(path.isExpensive)-\(path.isConstrained)"
-                Task { await self?.networkChanged(signature) }
+            let updates = AsyncStream<PathSnapshot>.makeStream()
+            let id = UUID(); monitorID = id; lastPath = nil
+            pathUpdates = updates.continuation
+            monitor.pathUpdateHandler = { path in updates.continuation.yield(PathSnapshot(path)) }
+            // Consume callbacks in order, rather than racing a new Task for
+            // every notification and potentially overwriting a newer baseline.
+            pathTask = Task { [weak self] in
+                for await path in updates.stream {
+                    guard !Task.isCancelled else { return }
+                    await self?.networkChanged(path, monitorID: id)
+                }
             }
             monitor.start(queue: DispatchQueue(label: "com.morph.dictation.network"))
             self.monitor = monitor
@@ -102,21 +128,38 @@ public actor RealtimeClient {
     public func stop() {
         running = false; key = ""
         tearDown(); monitor?.cancel(); monitor = nil
+        pathUpdates?.finish(); pathUpdates = nil; pathTask?.cancel(); pathTask = nil
+        monitorID = UUID(); lastPath = nil
         setState(.disconnected)
     }
     public func updateSettings(_ settings: TranscriptionSettings) async throws {
         desired = try settings.validated()
         await pump()
     }
-    public func reconnectNow() async {
+    public func reconnectNow(reason: ReconnectReason = .manual) async {
+        await requestReconnect(reason: reason.rawValue)
+    }
+    private func requestReconnect(reason: String) async {
         guard running else { return }
         if case .blocked = state { return }
-        await disconnected(message: "Network changed or Mac woke from sleep.", immediate: true)
+        await disconnected(message: reason, immediate: true)
     }
-    private func networkChanged(_ signature: String) async {
-        defer { lastPath = signature }
-        guard lastPath != nil else { return }
-        await reconnectNow()
+    private func networkChanged(_ path: PathSnapshot, monitorID id: UUID) async {
+        guard id == monitorID, running else { return }
+        let previous = lastPath
+        lastPath = path // establish the new baseline before any suspension
+        guard let previous else { return }
+        guard path.status == .satisfied else {
+            log("network_path_update", ["result": "unavailable"])
+            return // Let send/ping failures decide whether the socket is dead.
+        }
+        if previous.status == .unsatisfied {
+            await requestReconnect(reason: "Network became reachable.")
+        } else if previous.status == .satisfied, let old = previous.interfaceIndex, let current = path.interfaceIndex, old != current {
+            await requestReconnect(reason: "Active network interface changed.")
+        } else {
+            log("network_path_update", ["result": "unchanged"])
+        }
     }
     public func begin(id: UUID, at time: TimeInterval, settings: TranscriptionSettings? = nil) {
         guard jobs[id] == nil else { return }

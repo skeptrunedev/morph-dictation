@@ -78,7 +78,7 @@ public final class RotatingLog: @unchecked Sendable {
     public var onError: (@Sendable (String) -> Void)?
     public init(directory: URL = AppPaths.logs, limit: Int = 5 * 1024 * 1024) { self.directory = directory; self.limit = limit }
     public static func sanitized(_ event: String, fields: [String: String], debugTranscripts: Bool) -> [String: String] {
-        let allowed: Set<String> = ["item_id", "dictation_id", "error_code", "error_type", "param", "http_status", "bytes", "usage", "reason", "result", "milliseconds", "down_to_first_preview_ms", "down_to_first_buffer_ms", "down_to_first_chunk_ms", "up_to_commit_ms", "commit_to_completed_ms", "completed_to_inserted_ms", "up_to_inserted_ms"]
+        let allowed: Set<String> = ["item_id", "dictation_id", "error_code", "error_type", "param", "http_status", "bytes", "usage", "reason", "result", "device_id", "previous_device_id", "hardware_format", "previous_hardware_format", "sample_rate", "previous_sample_rate", "channels", "previous_channels", "milliseconds", "down_to_first_preview_ms", "down_to_first_buffer_ms", "down_to_first_chunk_ms", "up_to_commit_ms", "commit_to_completed_ms", "completed_to_inserted_ms", "up_to_inserted_ms"]
         var safe = fields.filter { allowed.contains($0.key) || (debugTranscripts && event == "transcript" && $0.key == "text") }
         safe = safe.mapValues { $0.replacingOccurrences(of: "sk-[A-Za-z0-9_-]{8,}", with: "[REDACTED]", options: .regularExpression) }
         return safe
