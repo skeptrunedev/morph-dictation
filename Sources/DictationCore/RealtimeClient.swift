@@ -196,6 +196,7 @@ public actor RealtimeClient {
     private func configurationTimedOut(_ token: UUID) async {
         guard generation == token, state != .ready else { return }
         await disconnected(message: "Morph did not finish configuring the session.")
+        emit(.error(.local("Morph did not finish configuring the session.", code: "session_configuration_timeout")))
     }
     private func transportFailed(_ error: Error, task: any SocketTransport, generation token: UUID) async {
         guard token == generation, running else { return }
@@ -207,9 +208,9 @@ public actor RealtimeClient {
             let failure = refusal ?? DictationError(type: type, code: "http_\(status)", message: "Morph rejected the WebSocket connection (HTTP \(status)).")
             block(failure); return
         }
-        if let refusal { emit(.error(refusal)) }
         log("transport_error", ["http_status": status.map(String.init) ?? "none", "error_code": String((error as NSError).code)])
         await disconnected(message: status == 429 ? "Morph rate limit reached. Reconnecting with backoff." : "Disconnected. Audio will wait for reconnection.")
+        emit(.error(refusal ?? .local(error.localizedDescription, code: "transport_error")))
     }
     private func disconnected(message: String, immediate: Bool = false) async {
         guard running else { return }
@@ -266,6 +267,7 @@ public actor RealtimeClient {
     private func pingFailed(_ token: UUID) async {
         guard generation == token else { return }
         await disconnected(message: "Morph keepalive timed out.")
+        emit(.error(.local("Morph keepalive timed out.", code: "keepalive_timeout")))
     }
     private func send(_ value: [String: Any], action: WireAction?) async throws {
         let id = UUID().uuidString

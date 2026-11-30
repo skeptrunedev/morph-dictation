@@ -6,11 +6,19 @@ import ApplicationServices
     @Published public private(set) var microphone = AVCaptureDevice.authorizationStatus(for: .audio)
     @Published public private(set) var accessibility = AXIsProcessTrusted()
     @Published public private(set) var inputMonitoring = CGPreflightListenEventAccess()
-    @Published public var needsInputMonitoring = false
+    @Published public private(set) var needsInputMonitoring = false
     public var changed: (() -> Void)?
     private var timer: Timer?
     public init() {}
-    public var ready: Bool { microphone == .authorized && accessibility }
+    public var ready: Bool { microphone == .authorized && accessibility && (!needsInputMonitoring || inputMonitoring) }
+    public func recordTapFailure() {
+        // Keep the row visible after the grant, showing its disabled button.
+        if accessibility { needsInputMonitoring = true }
+    }
+    public func recordTapSuccess() {
+        // A successful creation without this grant proves it isn't required.
+        if !inputMonitoring { needsInputMonitoring = false }
+    }
     public func startPolling() {
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.refresh() }
@@ -25,8 +33,13 @@ import ApplicationServices
     public func requestMicrophone() {
         refresh()
         guard microphone != .authorized else { return }
-        if microphone == .denied || microphone == .restricted { openPrivacy("Microphone"); return }
-        AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in Task { @MainActor in self?.refresh() } }
+        let previouslyDenied = microphone == .denied || microphone == .restricted
+        AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+            Task { @MainActor in
+                self?.refresh()
+                if !granted, previouslyDenied { self?.openPrivacy("Microphone") }
+            }
+        }
     }
     public func requestAccessibility() {
         refresh()

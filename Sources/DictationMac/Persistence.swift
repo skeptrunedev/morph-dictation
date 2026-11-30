@@ -28,6 +28,9 @@ public struct SettingsStore {
         catch { throw DictationError.local("Saved settings could not be read. Defaults are active; save Settings to repair them.", code: "settings_read_failed") }
     }
     public func save(_ settings: AppSettings) throws { defaults.set(try JSONEncoder().encode(settings), forKey: "settings.v1") }
+    // Separate from AppSettings' Codable payload, preserving older settings.
+    public var hasSuccessfulDictation: Bool { defaults.bool(forKey: "setup.firstSuccessfulDictation") }
+    public func markSuccessfulDictation() { defaults.set(true, forKey: "setup.firstSuccessfulDictation") }
 }
 public actor HistoryStore {
     private let directory: URL?

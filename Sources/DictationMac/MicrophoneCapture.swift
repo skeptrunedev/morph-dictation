@@ -10,7 +10,7 @@ public enum AudioCaptureEvent: Sendable {
     case deviceChanged
 }
 
-/// This processor is shared by hardware capture and file-driven tests.
+/// Resamples hardware buffers and emits the same PCM chunks used by the client.
 /// All calls are serialized on the audio processing queue.
 public final class CaptureProcessor {
     private var converter: PCMConverter

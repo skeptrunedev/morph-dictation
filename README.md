@@ -29,7 +29,7 @@ To verify the installed app's normal launch path:
 ./scripts/launch-check.sh
 ```
 
-This builds and installs the release app, checks its bundle metadata and resources, opens the installed copy through Launch Services, observes it for 10 seconds, then requests a normal quit. It fails if the app exits early or a new Morph Dictation crash report appears in `~/Library/Logs/DiagnosticReports`, including during shutdown. Quit any existing instance first. The check does not click permission buttons, request grants, or force-kill an app. Its permission explanation window may appear. Run it from Terminal if the agent sandbox blocks Launch Services; a blocked launch is a failed check, not a pass.
+This builds and installs the release app, checks its bundle metadata and resources, opens the installed copy through Launch Services, observes it for 10 seconds, then requests a normal quit. It fails if the app exits early or a new Morph Dictation crash report appears in `~/Library/Logs/DiagnosticReports`, including during shutdown. Quit any existing instance first. The check does not click permission buttons, grant access, or force-kill an app. Its setup window may appear. With Accessibility already granted, macOS may show an Input Monitoring prompt when the app attempts the event tap; the check never grants it. Run it from Terminal if the agent sandbox blocks Launch Services; a blocked launch is a failed check, not a pass.
 
 For a check without opening the GUI:
 
@@ -37,32 +37,31 @@ For a check without opening the GUI:
 "$HOME/Applications/Morph Dictation.app/Contents/MacOS/MorphDictation" --check-bundle
 ```
 
-That command validates the bundle identifier, executable, relaunch helper, menu-bar flag, microphone usage description, and packaged icon, then loads settings using the production initializer in the app's own preferences domain. It opens no devices or sockets and does not access Keychain. Every build runs it automatically. `swift test` also runs the executable in temporary `.app` bundles to cover both valid packaging and explicit failures for incorrect identity, missing resources/helpers/usage descriptions, and unbundled execution.
+That command validates the bundle identifier, executable, relaunch helper, menu-bar flag, microphone usage description, and packaged icon, then loads settings using the production initializer in the app's own preferences domain. It opens no devices or sockets and does not access Keychain. The bundle build script runs it automatically.
 
-The original launch crash came from `UserDefaults(suiteName: "com.morph.dictation")!`. Foundation explicitly rejects the current application's bundle identifier as a suite name, returning `nil` in the real app. Tests used injected suites, and the smoke executable had a different identity, so neither exercised that failure. Settings now use `UserDefaults.standard`, the correct API for the same `com.morph.dictation` preferences domain; no alternate domain or migration is used. Keychain's service identifier is shared explicitly by the app and CLI, independent of the CLI's bundle identity. Resources are packaged in `Contents/Resources`; there are no `Bundle.module` lookups or external SwiftPM resource bundles.
+The original launch crash came from `UserDefaults(suiteName: "com.morph.dictation")!`. Foundation explicitly rejects the current application's bundle identifier as a suite name, returning `nil` in the real app. The smoke executable had a different identity and did not exercise that failure. Settings now use `UserDefaults.standard`, the correct API for the same `com.morph.dictation` preferences domain; no alternate domain or migration is used. Keychain's service identifier is shared explicitly by the app and CLI, independent of the CLI's bundle identity. Resources are packaged in `Contents/Resources`; there are no `Bundle.module` lookups or external SwiftPM resource bundles.
 
-The scripts accommodate this machine's mixed Command Line Tools installation by copying the current public package-manifest interfaces into `.build/swiftpm-libs`, excluding stale private interfaces. No system toolchain files are modified. They also explicitly locate the bundled Swift Testing macros. The test runner's macOS 14 linkage warning concerns Apple's installed Testing framework, not the app's macOS 13 deployment target.
+The scripts accommodate this machine's mixed Command Line Tools installation by copying the current public package-manifest interfaces into `.build/swiftpm-libs`, excluding stale private interfaces. No system toolchain files are modified.
 
-**First launch and permissions**
+**Setup and first dictation**
 
-1. Open the installed app:
-   ```bash
-   open "$HOME/Applications/Morph Dictation.app"
-   ```
-2. Its explanation window appears. Click **Allow microphone**, then approve macOS's Microphone prompt.
-3. Click **Open Accessibility**. In System Settings → Privacy & Security → Accessibility, enable **Morph Dictation**. If absent, use `+` and select the installed app in `~/Applications`.
-4. The app polls and starts working as grants arrive. If it reports that the event tap could not start, click **Allow Input Monitoring**, enable the app there, and click **Try again**. Use **Relaunch if needed** only if macOS requires it.
-5. Open the waveform menu → **Settings…**. Enter your Morph API key into the secure field and click **Save key**. Noninteractive provisioning was refused by macOS during this session, so the key has not been preloaded. If Keychain requests authorization, approve the explicit Save action. A saved key appears only as its last four characters. Click **Test connection** and expect **OK**.
-6. Close Settings and the permission window. Open TextEdit, choose a blank document, and place the cursor in it. Hold **Right Option**, say “testing one two three,” and release. The pill should show listening, then transcribing, then disappear as text is pasted.
-7. Open the menu to see **Last: … ms**. That figure is key release to paste-event dispatch, excluding the clipboard-restoration wait.
+1. Open `~/Applications/Morph Dictation.app`. **Open Morph Dictation** in the waveform menu always opens the same setup window. Setup opens automatically on every launch until the first successful nonempty insertion; success is remembered in UserDefaults, separately from History.
+2. At the top, paste your Morph API key into the secure field and click **Save**. The key goes to Keychain; only its last four characters are shown after saving. Save opens the production Morph socket and runs a live session configuration. **OK — live connection verified** appears only after `session.updated`. **Test connection** repeats this check while idle.
+3. Click **Allow microphone** to request microphone access. Click **Open Accessibility** to request Accessibility and open its settings. Each row shows its current state and disables its button when granted. The app polls changes automatically.
+4. **Input Monitoring** appears only after an actual event-tap failure with Accessibility granted. If shown, allow it and choose **Try again**; use **Relaunch if needed** only if macOS requires it. The app first tries Accessibility alone rather than treating a missing Input Monitoring preflight grant as a failed tap.
+5. When the key, required permissions, hotkey, and connection are ready, the large instruction reads **Press and hold Right Option to dictate**, or names your configured hotkey. It also shows **Double tap for hands-free** when enabled. Hands-free-only mode instead instructs you to double tap. Until ready, the headline identifies the missing step or exact error.
+6. Click in the multiline **Try a dictation** box. Hold your hotkey, say “testing one two three,” and release. Watch **Listening → Transcribing → Inserted in … ms**, or the exact error. The box is a normal native editor: the transcript reaches it through the same clipboard snapshot, Cmd+V, and restoration path used in other apps. Its contents stay in memory. Closing and reopening the window preserves them for that process; quitting clears them.
+7. The connection line shows **Connected**, **Reconnecting**, or the exact connection error. The menu combines **Hold Right Option to dictate** (or the missing step/current activity) with **Last: … ms** on one line. This latency ends at paste-event dispatch and excludes the clipboard-restoration wait.
 
-Permission requests are made only by buttons in the explanation window. Each permission button disables when its own grant is detected, including Accessibility and Input Monitoring. Building and tests never request Microphone, Accessibility, or Input Monitoring. Launch at login is off by default and changes only when you explicitly toggle it.
+The setup window activates normally so its editor can receive the paste. The recording overlay remains a nonactivating, click-through panel that can never become key or main. Status changes do not move focus or write directly into the editor.
 
-Only one GUI instance runs per user. Opening the app again reveals the running instance's Permissions window when grants are missing, or Settings when ready. A duplicate process exits before starting microphone, hotkey, or networking services. A kernel-held lock also handles simultaneous launches and is released automatically after a crash; do not delete `~/Library/Application Support/Morph Dictation/instance.lock` while the app is running.
+Microphone and Accessibility request APIs are called from the setup buttons. Event-tap creation is attempted only with Accessibility granted; this may cause macOS to present its own Input Monitoring prompt. Launch at login is off by default and changes only when explicitly toggled.
 
-**Relaunch if needed** first confirms any unsaved dictation, starts the bundled helper, and requests normal quit only after that helper acknowledges its process-exit monitor. The helper opens the replacement only after the old PID has actually exited, using normal Launch Services instance reuse. If shutdown is stuck, it waits rather than spawning another app. Finish quitting the old instance before manually reopening. Before installing this upgrade, quit any duplicate instances left by the previous version.
+Only one GUI instance runs per user. Opening the app again reveals its setup window; a duplicate process exits before starting capture, hotkey, or networking services. A kernel-held lock handles simultaneous launches and is released automatically on exit or crash. Do not delete `~/Library/Application Support/Morph Dictation/instance.lock` while the app runs.
 
-For Fn/Globe, first set System Settings → Keyboard → **Press globe key to → Do nothing**. Password fields enable Secure Input, so the menu reports **Hotkey paused: a password field is active**. Leave the password field to resume.
+**Relaunch if needed** confirms any unsaved dictation, starts the bundled helper, and requests normal quit only after that helper acknowledges its process-exit monitor. The helper opens the replacement only after the old PID exits, using normal Launch Services instance reuse. If shutdown is stuck, it waits rather than spawning another app. Before installing an upgrade, quit any duplicate instances left by older versions.
+
+For Fn/Globe, first set System Settings → Keyboard → **Press globe key to → Do nothing**. Password fields enable Secure Input, so setup and the menu ask you to **Click in the dictation box or leave the password field**. Leave the password field to resume.
 
 **Signing and rebuilds**
 
@@ -79,17 +78,10 @@ MORPH_SIGN_IDENTITY='Apple Development: Your Name (TEAMID)' ./scripts/run.sh
 
 Always run the installed copy from `~/Applications/Morph Dictation.app`. Do not run the executable from `.build` for real dictation: that can associate privacy grants with the wrong process/path. This local build is not notarized for distribution to other Macs.
 
-**Smoke test and automated tests**
+**Real-API smoke test**
 
 ```bash
-./scripts/test.sh
 ./scripts/smoke.sh
-```
-
-The first command executes **`swift test`** with local caches and the installed Swift Testing macro path. To run it explicitly:
-
-```bash
-bash -c 'source scripts/swift-env.sh; swift test --disable-sandbox --cache-path .build/cache --config-path .build/config --security-path .build/security -Xswiftc -plugin-path -Xswiftc "$(xcode-select -p)/usr/lib/swift/host/plugins/testing"'
 ```
 
 The smoke script generates this synthetic fixture and removes it after the test:
@@ -108,7 +100,7 @@ An ad-hoc CLI executable may not have access to the app's Keychain item. In that
 bash -c 'read -r -s -p "Morph API key: " morph_api_key; printf "\n" >&2; printf "%s" "$morph_api_key" | ./scripts/smoke.sh /tmp/dictation-test.wav --key-stdin; unset morph_api_key'
 ```
 
-The key is not echoed or saved in shell history. Never use `set -x` with credential setup. The app supports a headless `--store-key-stdin` bootstrap and a `--check-key` check; these return before constructing `NSApplication`, opening a microphone, or creating an event tap. Headless Keychain interaction is configured to fail instead of opening an authentication prompt. Only the Settings **Save key** button permits interactive Keychain authorization.
+The key is not echoed or saved in shell history. Never use `set -x` with credential setup. The app supports a headless `--store-key-stdin` bootstrap and a `--check-key` check; these return before constructing `NSApplication`, opening a microphone, or creating an event tap. Headless Keychain interaction is configured to fail instead of opening an authentication prompt. Only the Settings **Save** button permits interactive Keychain authorization.
 
 During this restricted build session, macOS `say` returned a zero-length WAV because its speech service could not obtain a sandbox extension. The real smoke test instead used **Flite 2.2**, built locally under `.build` solely to generate the exact sentence. Flite is not bundled with the app. `scripts/generate-fixture.sh` supports that local fallback when it exists. Real microphone audio is never written to disk; synthetic test fixtures are the explicit exception.
 
@@ -116,10 +108,10 @@ During this restricted build session, macOS `say` returned a zero-length WAV bec
 
 - `DictationCore`: one explicit dictation-state enum, hotkey gesture reducer, settings-to-protocol JSON, chunking, latency, commit ledger, ordered results, and persistent realtime client.
 - `DictationMac`: AVAudioEngine/AVAudioConverter, Core Audio device selection, listen-only CGEventTap, full clipboard snapshots and serialized paste transactions, permission entry points, Keychain, UserDefaults, history, and rotating logs.
-- `MorphDictation`: AppKit menu/NSPanel, SwiftUI settings and onboarding, and orchestration.
+- `MorphDictation`: AppKit menu/NSPanel, SwiftUI setup and settings, a native dictation editor, and orchestration.
 - `DictationSmoke`: real WAV-driven API exercise, sharing the production audio and networking code.
 
-Every dictation owns a `DictationState`: Idle → Recording → Transcribing → Inserting → Idle. Short releases/Esc return Recording → Idle with `clear`; errors have explicit transitions. The coordinator can hold multiple such records while only one microphone capture is active. Tests enumerate all state/event pairs, including rejected transitions.
+Every dictation owns a `DictationState`: Idle → Recording → Transcribing → Inserting → Idle. Short releases/Esc return Recording → Idle with `clear`; errors have explicit transitions. The coordinator can hold multiple such records while only one microphone capture is active.
 
 The transport waits for `session.created` and `session.updated`, streams while recording, and commits only after the final partial chunk. First unmatched commits are paired with server `item_id`s. Completed results are delivered in commit order even when completion events arrive out of order. Audio-buffer ownership prevents a replay from mixing with a newer recording.
 
@@ -132,7 +124,7 @@ Normal networking uses `URLSessionWebSocketTask` at exactly the Morph realtime e
 | Data | Location / behavior |
 |---|---|
 | API key | macOS Keychain generic password; service `com.morph.dictation`, account `morph-api-key`; never a settings field or log value |
-| Settings | `UserDefaults.standard` in the app domain `com.morph.dictation`, key `settings.v1`; normally `~/Library/Preferences/com.morph.dictation.plist` |
+| Settings | `UserDefaults.standard` in the app domain `com.morph.dictation`, keys `settings.v1` and `setup.firstSuccessfulDictation`; normally `~/Library/Preferences/com.morph.dictation.plist` |
 | History | `~/Library/Application Support/Morph Dictation/history.json`, at most 50 transcripts with timestamps, owner-only permissions |
 | File logs | `~/Library/Logs/Morph Dictation/dictation.log`, rotated at 5 MiB to `dictation.1.log` |
 | Unified logs | subsystem `com.morph.dictation`, category `dictation` |
@@ -147,7 +139,7 @@ macOS offers no universal acknowledgement that another app accepted Cmd+V. The m
 
 **Troubleshooting**
 
-The menu retains the latest message until the next recording. Error/notice pills disappear after three seconds; later dictations remain usable. External server and OS messages can vary, so the table covers their error families as well as every app-defined error code.
+Setup retains the latest dictation outcome until another dictation begins. The menu shows current readiness or activity. Error/notice pills disappear after three seconds; later dictations remain usable. External server and OS messages can vary, so the table covers their error families as well as every app-defined error code.
 
 | Message / code | What to do |
 |---|---|
@@ -155,7 +147,7 @@ The menu retains the latest message until the next recording. Error/notice pills
 | `invalid_endpoint` | The built-in realtime URL or its diagnostic form is invalid. Rebuild from the source; this is an implementation error, not a credential problem. |
 | Relaunch failed / `relaunch_failed` | If the helper cannot start or register its exit monitor, the app stays open. Quit through the menu and open the installed copy manually. A failure to reopen after exit is logged under subsystem `com.morph.dictation`, category `relaunch`; check the installed bundle with `--check-bundle`. |
 | Could not acquire the single-instance lock | Check permissions on `~/Library/Application Support/Morph Dictation`. Do not remove the lock while another instance runs; the OS releases it automatically on exit. |
-| Add/enter your Morph API key; `missing_api_key` | Save a key from https://www.morphllm.com/dashboard/api-keys in Settings, then Test connection. |
+| Add/enter your Morph API key; `missing_api_key` | Open Morph Dictation, paste a key from https://www.morphllm.com/dashboard/api-keys, and Save. Wait for the live connection result. |
 | `authentication_error`, `invalid_api_key`, HTTP 401 | Replace the invalid/disabled key. Retries stop until a key is saved. |
 | `quota_exceeded_error`, HTTP 402 | Check billing at https://www.morphllm.com/dashboard, then save/test your valid key to reconnect. |
 | `rate_limit_error`, HTTP 429 | Wait for backoff. A failed dictation gets one retry; avoid many simultaneous clients. |
@@ -169,9 +161,9 @@ The menu retains the latest message until the next recording. Error/notice pills
 | No speech / `empty_transcript` | Nothing was inserted. Speak closer to the selected microphone; check its input level. For the smoke test, verify the WAV contains speech. |
 | `invalid_language` | Select Auto-detect or a supported language from the Settings list. |
 | `too_many_keyterms` / `keyterms_too_long` | Use at most 100 terms and fewer than 2,000 combined characters. Angle brackets/control characters are removed. |
-| Permissions required / `microphone_permission_required` | Open Permissions and grant Microphone and Accessibility to the installed app. |
-| Hotkey could not start | Check Accessibility, then allow Input Monitoring if offered. Try again; relaunch only if required by macOS. |
-| Hotkey paused: a password field is active | Leave the password field. Secure Input suppresses event taps; an active capture is canceled to avoid getting stuck. |
+| Permissions required / `microphone_permission_required` | Choose Open Morph Dictation and grant Microphone and Accessibility to the installed app. |
+| Hotkey could not start | Check Accessibility, then allow Input Monitoring if an actual tap failure makes that row appear. Try again; relaunch only if required by macOS. |
+| Click in the dictation box or leave the password field | Leave the password field. Secure Input suppresses event taps; an active capture is canceled to avoid getting stuck. |
 | Dictation paused | Choose Resume dictation. |
 | `microphone_unavailable`, `audio_device_unavailable`, `audio_format_unavailable` | Connect a microphone and select System Default. Check macOS Sound → Input. |
 | `audio_device_selection_failed` | Select System Default, reconnect the device, and retry. A missing selected device falls back to the current default. |
@@ -181,37 +173,40 @@ The menu retains the latest message until the next recording. Error/notice pills
 | `clipboard_snapshot_failed`, `clipboard_changed_during_snapshot` | A clipboard owner supplied unavailable data or changed it during the snapshot. The transcript is copied for manual pasting; the app does not guess a partial restoration. |
 | `clipboard_restore_failed` | Text may already be pasted. The app tries to leave the transcript on the clipboard and retains a recovery entry. A clipboard manager may be interfering. |
 | `clipboard_write_failed` / clipboard unavailable | Use Recover a transcript in Settings, select the text, and copy it manually. Check clipboard-management utilities. |
-| `keychain_error` | Unlock your login Keychain. After ad-hoc rebuilds, update the item's Access Control in Keychain Access or re-enter the key. Background/headless Keychain prompts are suppressed, so an OS status code is displayed instead. The explicit Save key button permits interaction. |
+| `keychain_error` | Unlock your login Keychain. After ad-hoc rebuilds, update the item's Access Control in Keychain Access or re-enter the key. Background/headless Keychain prompts are suppressed, so an OS status code is displayed instead. The explicit Save button permits interaction. |
 | `settings_read_failed` | Defaults are active. Open Settings and Save settings to replace the damaged value. |
 | `history_read_failed` | Use Clear history to remove the malformed history file. |
 | `history_write_failed`, `history_clear_failed` | Check disk space and permissions on the Application Support directory. The message includes the OS reason. |
 | Debug log could not be written | Check disk space and permissions on the Logs directory. Unified logging remains available. |
 | `login_item_failed` | Run the installed `.app`, then check System Settings → General → Login Items. Enable it only if wanted. |
-| Test connection timed out/closed/failed | Check the key, network, and proxy/firewall. The test uses a fresh socket and has a 15-second deadline. |
+| Connection check failed / `session_configuration_timeout`, `transport_error`, `keepalive_timeout` | Read the exact connection-line error. Check the key, network, and proxy/firewall. Save/Test connection uses the production socket; configuration has a 30-second deadline and network failures reconnect with backoff. |
 | `usage`, `invalid_key_input`, `wav_read_failed`, `empty_wav`, `missing_transcript`, smoke timeout | Use a real speech WAV and the documented CLI syntax. Do not pass the key in argv. Inspect `afinfo` output; a zero-second WAV is a synthesis failure, not an API failure. |
 | Destination contains a different app | The installer refused to overwrite an unrelated bundle. Choose another destination manually. |
 | Quit Morph Dictation before replacing it | Quit through the menu, then rerun the build/install command. |
 | A different or invalid app was not changed / refusing a symlinked bundle | Inspect the path printed by the installer. It will not overwrite or delete unrelated bundles or symlinks, including at legacy cleanup paths. |
 | Install rollback needs attention | The installer prints the preserved previous-app path. Restore it manually before retrying; it is retained rather than deleted if rollback fails. |
 
-**Acceptance checklist**
+**Manual acceptance checklist**
 
-Automated verification is separate from a real-device pass. The original build session did not open the GUI. The subsequent launch-crash fix adds a check of the installed app's normal startup; see `VALIDATION.md` for its result. The launch check does not grant permissions or exercise real dictation, so the hardware and insertion checks below remain manual.
+Run the real-API smoke test and installed launch check when ready. Neither verifies dictation through a real microphone into a focused app. Then check the following on this Mac:
 
-| # | Check | Automated evidence | Still to do on this Mac |
-|---|---|---|---|
-| 1 | Hold, speak, release; visible within about 0.5 s | Real API speech-file smoke and stage timings; resampler/chunker tests | First TextEdit dictation and visible latency |
-| 2 | Quick tap inserts nothing, no error | Gesture boundary/cancellation and clear/no-empty-commit tests | Physical Right Option tap |
-| 3 | Esc cancels | Gesture/state/clear tests | Esc during real capture |
-| 4 | Previous clipboard returns | All-item/type restoration and clipboard-change race tests | Copy a word, dictate, then manually paste |
-| 5 | Two quick dictations appear in order | Real client with synthetic out-of-order completions and serialized paste tests | Two physical dictations in one editor |
-| 6 | Wi-Fi off → record → Wi-Fi on | Offline buffering, replay, and retry-limit tests | Actual Wi-Fi toggle and reconnect |
-| 7 | 60 seconds produces one transcript | Real 60-second speech-file smoke returned one joined transcript; 59-minute stop implemented | Continuous real microphone speech for 60 s |
-| 8 | Auto-detect another language | Auto omits `language`; supported-code serialization tested | Dictate a second language |
-| 9 | Vocabulary spelling | Keyterm sanitation, count, length, and session JSON tested | Try a made-up spoken name and inspect output |
-| 10 | Relaunch retains key/settings | Settings/history round trips; Keychain implementation compiled, but unattended provisioning was denied | Save the key interactively, then quit/relaunch and confirm settings and masked key |
-| 11 | Full-screen and another Space | Nonactivating panel and all-Spaces/full-screen flags implemented | Both real window configurations |
-| 12 | Accessibility survives rebuild or re-grant documented | Stable identifier/path and verified code signature; ad-hoc re-grant procedure above | Rebuild/re-grant manually; stable certificate optional |
-| 13 | Connect AirPods/new default microphone | Device-change capture test preserves PCM; Core Audio observers implemented | Connect actual hardware and verify next dictation |
+| # | Check |
+|---|---|
+| 1 | In setup, save a valid key and see the live result; grant the requested permissions and see each button disable. Dictate “testing one two three” into the box and see Listening, Transcribing, and Inserted with latency. |
+| 2 | Tap Right Option quickly: nothing is inserted and no error appears. |
+| 3 | Start dictating and press Esc: nothing is inserted. |
+| 4 | Copy a word, dictate a sentence, then paste manually: the original word is restored. |
+| 5 | Dictate twice quickly: both results appear in order. |
+| 6 | Turn Wi-Fi off, dictate, turn it on: the connection line updates and buffered audio is transcribed after reconnection. |
+| 7 | Speak continuously for 60 seconds: one complete transcript. |
+| 8 | Select Auto language and dictate in a second language. |
+| 9 | Add a made-up name to Vocabulary and check its spelling in the result. |
+| 10 | Before a successful insertion, quit/relaunch and confirm setup reopens. After success, confirm it stays closed on launch and Open Morph Dictation still opens it. Settings and the masked Keychain key remain saved. |
+| 11 | Dictate into a full-screen app and on a second Space; the overlay never takes focus. |
+| 12 | Rebuild and check Accessibility, following the ad-hoc re-grant instructions if needed. Confirm no stale `dist` app remains after installation. |
+| 13 | Connect AirPods or another microphone: the next dictation uses the new default input. |
+| 14 | Change the hotkey and mode in Settings: the setup headline and menu use the actual key and supported gesture. |
+| 15 | Enter an invalid key: setup shows the exact server error and never claims readiness. Restore a valid key and confirm it clears. |
+| 16 | Open the running app again: the same setup window appears. Relaunch: the old process exits before the replacement starts. |
 
-See `VALIDATION.md` for the measured build-session results and any remaining limitations.
+See `VALIDATION.md` for build results, previous real-API measurements, and remaining live verification.

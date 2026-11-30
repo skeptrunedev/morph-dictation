@@ -1,5 +1,5 @@
 #!/bin/bash
-# Internal install step, also exercised with isolated fixture bundles by tests.
+# Internal install step. Moves the staged bundle and removes known stale copies.
 set -euo pipefail
 if [ "$#" -lt 2 ]; then echo 'Usage: place-bundle.sh staged.app installed.app [stale.app ...]' >&2; exit 1; fi
 staged="$1"

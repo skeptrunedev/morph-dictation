@@ -2,6 +2,8 @@ import AppKit
 import Carbon
 import DictationCore
 
+public enum HotkeyStartResult { case running, accessibilityRequired, tapFailed }
+
 @MainActor public final class GlobalHotkey {
     public var onAction: ((HotkeyGesture.Action, TimeInterval) -> Void)?
     public var onSecureInput: ((Bool) -> Void)?
@@ -17,12 +19,11 @@ import DictationCore
         for action in gesture.escape() { onAction?(action, ProcessInfo.processInfo.systemUptime) }
         hotkey = key; gesture = HotkeyGesture(mode: mode)
     }
-    /// Call only after the user's explicit first-launch permission action.
-    public func start() -> Bool {
-        guard tap == nil else { return true }
-        // Creating an event tap can itself trigger Input Monitoring on macOS.
-        // Startup only checks grants; requests belong to the explicit UI buttons.
-        guard AXIsProcessTrusted(), CGPreflightListenEventAccess() else { return false }
+    public func start() -> HotkeyStartResult {
+        guard tap == nil else { return .running }
+        guard AXIsProcessTrusted() else { return .accessibilityRequired }
+        // Accessibility can be sufficient on this OS. Only an actual failed
+        // tap creation is evidence that we should offer Input Monitoring.
         let mask = (CGEventMask(1) << CGEventType.flagsChanged.rawValue) | (CGEventMask(1) << CGEventType.keyDown.rawValue)
         let callback: CGEventTapCallBack = { _, type, event, context in
             guard let context else { return Unmanaged.passUnretained(event) }
@@ -40,16 +41,20 @@ import DictationCore
             return Unmanaged.passUnretained(event) // Listen only: never swallow or modify an event.
         }
         guard let tap = CGEvent.tapCreate(tap: .cgSessionEventTap, place: .headInsertEventTap, options: .listenOnly,
-                                        eventsOfInterest: mask, callback: callback, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return false }
+                                        eventsOfInterest: mask, callback: callback, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { return .tapFailed }
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            CFMachPortInvalidate(tap)
+            return .tapFailed
+        }
         self.tap = tap
-        source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
+        self.source = source
         CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
         timer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.pollSecureInput() }
         }
         pollSecureInput()
-        return true
+        return .running
     }
     public func resetGesture() { gesture.reset() }
     public func stop() {

@@ -24,13 +24,11 @@ import DictationMac
         let model = AppModel(); self.model = model
         menu = MenuBarController(model: model, applicationBundle: applicationBundle); overlay = RecordingPanel(model: model)
         model.start()
-        if !model.permissions.ready || model.permissions.needsInputMonitoring { menu?.showPermissions() }
-        else if revealRequested { menu?.showSettings() }
+        if !model.hasSuccessfulDictation || revealRequested { menu?.showSetup() }
     }
     private func showPrimaryWindow() {
-        guard let model, let menu else { revealRequested = true; return }
-        if !model.permissions.ready || model.permissions.needsInputMonitoring { menu.showPermissions() }
-        else { menu.showSettings() }
+        guard let menu else { revealRequested = true; return }
+        menu.showSetup()
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         showPrimaryWindow()

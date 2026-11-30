@@ -15,7 +15,11 @@ import DictationMac
     @Published var lastLatency: Double?
     @Published var lastMessage: String?
     @Published var keySuffix = ""
-    @Published var keyTestStatus = ""
+    @Published private(set) var keyCheck = KeyCheck.missing
+    @Published private(set) var hasSuccessfulDictation = false
+    @Published private(set) var dictationFeedback = DictationFeedback.idle
+    @Published private var connectionError: String?
+    @Published private var hotkeyError: String?
     @Published var history: [HistoryEntry] = []
     @Published var recovery: [HistoryEntry] = []
     @Published var lastTranscript: HistoryEntry?
@@ -41,6 +45,7 @@ import DictationMac
     private var insertionQueue: [TranscriptResult] = []
     private var activeID: UUID?
     private var wakeObserver: NSObjectProtocol?
+    private var feedbackID: UUID?
     private struct Record {
         var state: DictationState
         var mode: RecordingMode
@@ -54,31 +59,56 @@ import DictationMac
         if records.values.contains(where: { $0.state == .transcribing }) { return .transcribing }
         return .idle
     }
-    var hasPendingDictations: Bool { !records.isEmpty || !insertionQueue.isEmpty || insertionTask != nil || (!recovery.isEmpty && !settings.historyEnabled) }
+    var hasInFlightDictation: Bool { !records.isEmpty || !insertionQueue.isEmpty || insertionTask != nil }
+    var hasPendingDictations: Bool { hasInFlightDictation || (!recovery.isEmpty && !settings.historyEnabled) }
     var overlayState: DictationState {
         if state == .inserting, records.filter({ $0.value.state == .inserting }).keys.allSatisfy({ postedInsertions.contains($0) }) { return .idle }
         return state
     }
+    var keyTestStatus: String { keyCheck.message }
+    var connectionStatus: String {
+        if let connectionError { return connectionError }
+        if case .blocked(let error) = connection { return error.localizedDescription }
+        if connection == .ready { return "Connected" }
+        if keySuffix.isEmpty { return "Add your API key" }
+        return "Reconnecting"
+    }
+    private var missingRequirement: String? {
+        switch keyCheck {
+        case .missing: return "Add your API key"
+        case .checking: return "Testing your API key…"
+        case .failed(let message): return message
+        case .passed: break
+        }
+        if permissions.microphone != .authorized { return "Allow microphone access" }
+        if !permissions.accessibility { return "Allow Accessibility access" }
+        if permissions.needsInputMonitoring && !permissions.inputMonitoring { return "Allow Input Monitoring access" }
+        if paused { return "Resume dictation to continue" }
+        if let hotkeyError { return hotkeyError }
+        if !hotkey.isRunning { return "The hotkey is not ready. Choose Try again." }
+        if secureInput { return "Click in the dictation box or leave the password field" }
+        if connection != .ready { return connectionStatus }
+        return nil
+    }
+    var setupHeadline: String {
+        missingRequirement ?? (settings.mode == .handsFree
+            ? "Double tap \(settings.hotkey.displayName) to dictate"
+            : "Press and hold \(settings.hotkey.displayName) to dictate")
+    }
+    var setupReady: Bool { missingRequirement == nil }
     var status: String {
-        if secureInput { return "Hotkey paused: a password field is active" }
-        if paused { return "Dictation paused" }
-        if !permissions.ready { return "Permissions required — open Permissions…" }
-        if let lastMessage { return lastMessage }
         switch state {
         case .recording: return connection == .ready ? "Listening…" : "Listening offline — audio waits in memory"
         case .transcribing: return connection == .ready ? "Transcribing…" : "Waiting for connection…"
         case .inserting: return "Inserting…"
-        case .error(let message): return message
-        case .idle:
-            switch connection {
-            case .ready: return "Ready"
-            case .connecting, .configuring: return "Connecting to Morph…"
-            case .disconnected: return keySuffix.isEmpty ? "Add your Morph API key in Settings" : "Disconnected — reconnecting"
-            case .blocked(let error): return error.userMessage
-            }
+        case .error(let message): return missingRequirement ?? message
+        case .idle: return missingRequirement ?? (settings.mode == .handsFree
+            ? "Double tap \(settings.hotkey.displayName) to dictate"
+            : "Hold \(settings.hotkey.displayName) to dictate")
         }
     }
     func start() {
+        hasSuccessfulDictation = settingsStore.hasSuccessfulDictation
         do { settings = try settingsStore.load() } catch { notice(error.localizedDescription) }
         logger.onError = { [weak self] message in Task { @MainActor in self?.lastMessage = message } }
         historyWrite = Task {
@@ -103,23 +133,34 @@ import DictationMac
         Task { await connect() }
     }
     func connect() async {
+        keyCheck = .checking; connectionError = nil
         do {
-            guard let key = try KeychainStore.load() else { keySuffix = ""; return }
+            guard let key = try KeychainStore.load() else { keySuffix = ""; keyCheck = .missing; return }
             keySuffix = String(key.suffix(4))
             try await client.start(key: key, settings: settings.transcription)
-        } catch { notice(error.localizedDescription) }
+        } catch {
+            keyCheck = .failed(error.localizedDescription); connectionError = error.localizedDescription
+            notice(error.localizedDescription)
+        }
     }
     func refreshPermissions() {
         objectWillChange.send()
-        if permissions.ready, !paused {
-            hotkey.configure(key: settings.hotkey, mode: settings.mode)
-            if !hotkey.start() { permissions.needsInputMonitoring = true; notice("Hotkey could not start. Allow Input Monitoring in Permissions, then try again.") }
-            else { permissions.needsInputMonitoring = false }
-            capture.configure(uid: settings.microphoneUID, keepReady: settings.keepMicrophoneReady)
+        if permissions.accessibility, !paused {
+            if permissions.needsInputMonitoring && !permissions.inputMonitoring { hotkey.stop() }
+            if !hotkey.isRunning { hotkey.configure(key: settings.hotkey, mode: settings.mode) }
+            switch hotkey.start() {
+            case .running: hotkeyError = nil; permissions.recordTapSuccess()
+            case .accessibilityRequired: hotkeyError = "Allow Accessibility access"
+            case .tapFailed:
+                permissions.recordTapFailure()
+                hotkeyError = "The global hotkey event tap could not be created. Check Input Monitoring, then choose Try again or relaunch."
+            }
         } else {
             hotkey.stop()
-            capture.configure(uid: settings.microphoneUID, keepReady: false)
+            hotkeyError = nil
         }
+        if !permissions.ready, activeID != nil { handle(.cancel, at: ProcessInfo.processInfo.systemUptime) }
+        capture.configure(uid: settings.microphoneUID, keepReady: permissions.ready && hotkey.isRunning && !paused && settings.keepMicrophoneReady)
     }
     func apply(_ newSettings: AppSettings) {
         do {
@@ -127,52 +168,37 @@ import DictationMac
             let previous = settings; try settingsStore.save(next); settings = next
             if previous.hotkey != next.hotkey || previous.mode != next.mode { hotkey.configure(key: next.hotkey, mode: next.mode) }
             if previous.microphoneUID != next.microphoneUID || previous.keepMicrophoneReady != next.keepMicrophoneReady {
-                capture.configure(uid: next.microphoneUID, keepReady: permissions.ready && next.keepMicrophoneReady && !paused)
+                capture.configure(uid: next.microphoneUID, keepReady: permissions.ready && hotkey.isRunning && next.keepMicrophoneReady && !paused)
             }
             if !next.historyEnabled { clearHistory() }
             Task { do { try await client.updateSettings(next.transcription) } catch { notice(error.localizedDescription) } }
         } catch { notice(error.localizedDescription) }
     }
     @discardableResult func saveKey(_ key: String) -> Bool {
-        do { try KeychainStore.save(key, allowInteraction: true); keySuffix = String(key.trimmingCharacters(in: .whitespacesAndNewlines).suffix(4)); keyTestStatus = "Saved"; Task { await connect() }; return true }
-        catch { keyTestStatus = error.localizedDescription; notice(error.localizedDescription); return false }
+        do {
+            try KeychainStore.save(key, allowInteraction: true)
+            keySuffix = String(key.trimmingCharacters(in: .whitespacesAndNewlines).suffix(4))
+            keyCheck = .checking
+            Task { await connect() }
+            return true
+        } catch { keyCheck = .failed(error.localizedDescription); notice(error.localizedDescription); return false }
     }
     func testKey() {
-        keyTestStatus = "Testing…"
-        Task {
-            let test = RealtimeClient(monitorNetwork: false)
-            do {
-                guard let key = try KeychainStore.load() else { throw DictationError.local("Add your Morph API key first.", code: "missing_api_key") }
-                try await test.start(key: key, settings: settings.transcription)
-                let outcome = await withTaskGroup(of: String.self) { group in
-                    group.addTask {
-                        for await event in test.events {
-                            switch event {
-                            case .connection(.ready): return "OK"
-                            case .error(let error): return error.userMessage
-                            default: continue
-                            }
-                        }
-                        return "Connection closed before session.updated."
-                    }
-                    group.addTask { try? await Task.sleep(nanoseconds: 15_000_000_000); return "Connection test timed out. Check your network and try again." }
-                    let result = await group.next() ?? "Connection test failed."
-                    group.cancelAll(); return result
-                }
-                keyTestStatus = outcome
-            } catch { keyTestStatus = error.localizedDescription }
-            await test.stop()
-        }
+        guard !hasInFlightDictation else { return }
+        keyCheck = .checking
+        // The live session is the test: OK is shown only after session.updated.
+        Task { await connect() }
     }
     func togglePause() { paused.toggle(); refreshPermissions() }
     func handle(_ action: HotkeyGesture.Action, at time: TimeInterval) {
         switch action {
         case .begin(let mode):
-            guard !paused, !secureInput, permissions.ready, activeID == nil else { return }
+            guard !paused, !secureInput, permissions.ready, hotkey.isRunning, activeID == nil else { return }
             let id = UUID()
             var state = DictationState.idle; state.transition(.begin(mode))
             records[id] = Record(state: state, mode: mode, down: time)
             activeID = id; lastMessage = nil; temporaryMessage = nil
+            feedbackID = id; dictationFeedback = .listening
             capture.start(id: id, down: time)
             if settings.sounds { NSSound(named: "Tink")?.play() }
             limitTask?.cancel()
@@ -189,6 +215,7 @@ import DictationMac
             else if record.mode == .hold { record.state.transition(.release(duration: time - record.down, hasAudio: true)) }
             else { record.state.transition(.stop(hasAudio: true)) }
             records[id] = record; activeID = nil; limitTask?.cancel(); level = 0
+            updateFeedback(record.state == .idle ? .message(action == .cancel ? "Canceled" : "Tap ignored") : .transcribing, for: id)
             capture.stop(id: id, up: time)
             if settings.sounds && action == .finish { NSSound(named: "Pop")?.play() }
         }
@@ -209,10 +236,11 @@ import DictationMac
                 // A removed device stopped capture; commit the audio already collected.
                 record.state.transition(.stop(hasAudio: record.bytes > 0)); records[id] = record
                 activeID = nil; limitTask?.cancel(); level = 0; hotkey.resetGesture()
+                updateFeedback(.transcribing, for: id)
             }
             if record.state == .idle || record.bytes == 0 {
                 await client.cancel(id: id); records.removeValue(forKey: id)
-                if record.state != .idle { notice("No speech") }
+                if record.state != .idle { updateFeedback(.message("No speech"), for: id); notice("No speech") }
             } else { await client.finish(id: id, at: up) }
         case .error(let id, let error):
             if let id {
@@ -221,13 +249,25 @@ import DictationMac
                 if activeID == id { activeID = nil; limitTask?.cancel(); hotkey.resetGesture(); capture.stop(id: id, up: ProcessInfo.processInfo.systemUptime) }
                 records.removeValue(forKey: id)
             }
+            updateFeedback(.message(error.localizedDescription), for: id)
             notice(error.userMessage); log("audio_error", ["error_code": error.code])
         case .deviceChanged: devices = AudioDevices.inputs(); log("audio_device_changed")
         }
     }
     private func receiveClient(_ event: ClientEvent) async {
         switch event {
-        case .connection(let state): connection = state
+        case .connection(let state):
+            connection = state
+            if state == .ready {
+                keyCheck = .passed; connectionError = nil
+                if let id = activeID { updateFeedback(.listening, for: id) }
+                else if let id = feedbackID, let record = records[id], record.state == .transcribing || record.state == .inserting {
+                    updateFeedback(.transcribing, for: id)
+                }
+            }
+            if case .blocked(let error) = state {
+                keyCheck = .failed(error.localizedDescription); connectionError = error.localizedDescription
+            }
         case .log(let type, let fields): log(type, fields)
         case .delta: break // Deltas are never inserted.
         case .result(let result):
@@ -236,8 +276,15 @@ import DictationMac
         case .failed(let id, let error):
             if activeID == id { activeID = nil; limitTask?.cancel(); hotkey.resetGesture(); capture.stop(id: id, up: ProcessInfo.processInfo.systemUptime) }
             records[id]?.state.transition(.fail(error.userMessage)); records.removeValue(forKey: id)
+            updateFeedback(.message(error.localizedDescription), for: id)
             notice(error.userMessage); log("dictation_failed", ["error_code": error.code])
-        case .error(let error): notice(error.userMessage); log("server_error", ["error_code": error.code])
+        case .error(let error):
+            if connection != .ready || error.isFatalConnection {
+                connectionError = error.localizedDescription
+                if keyCheck != .passed { keyCheck = .failed(error.localizedDescription) }
+            }
+            updateFeedback(.message(error.localizedDescription))
+            notice(error.userMessage); log("server_error", ["error_code": error.code])
         }
     }
     private func drainInsertions() {
@@ -248,6 +295,7 @@ import DictationMac
                 let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if text.isEmpty {
                     records[result.id]?.state.transition(.noSpeech); records.removeValue(forKey: result.id)
+                    updateFeedback(.message("No speech"), for: result.id)
                     notice("No speech"); logTiming(result.timing); continue
                 }
                 records[result.id]?.state.transition(.completed(isOldest: true))
@@ -258,13 +306,19 @@ import DictationMac
                 let outcome = await inserter.insert(text, trailingSpace: settings.trailingSpace) { [self] posted in
                     self.postedInsertions.insert(insertedID)
                     if let up = releasedAt { self.lastLatency = (posted - up) * 1000 }
+                    self.updateFeedback(.inserted(releasedAt.map { (posted - $0) * 1000 }), for: insertedID)
                 }
                 switch outcome {
-                case .inserted(let at, _): result.timing.inserted = at
+                case .inserted(let at, _):
+                    result.timing.inserted = at
+                    if !hasSuccessfulDictation {
+                        settingsStore.markSuccessfulDictation(); hasSuccessfulDictation = true
+                    }
                 case .copied(let message), .clipboardUnavailable(let message):
                     recovery.insert(entry, at: 0)
+                    updateFeedback(.message(message), for: result.id)
                     notice(message)
-                case .empty: notice("No speech")
+                case .empty: updateFeedback(.message("No speech"), for: result.id); notice("No speech")
                 }
                 records[result.id]?.state.transition(.inserted); records.removeValue(forKey: result.id); postedInsertions.remove(result.id)
                 logTiming(result.timing)
@@ -272,6 +326,9 @@ import DictationMac
             }
             insertionTask = nil
         }
+    }
+    private func updateFeedback(_ feedback: DictationFeedback, for id: UUID? = nil) {
+        if id == nil || id == feedbackID { dictationFeedback = feedback }
     }
     func clearHistory() { history = []; persistHistory() }
     private func persistHistory() {

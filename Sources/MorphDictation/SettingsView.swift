@@ -5,7 +5,6 @@ import DictationMac
 
 @MainActor private final class SettingsFields: ObservableObject {
     @Published var draft = AppSettings()
-    @Published var key = ""
     @Published var terms = ""
 }
 struct SettingsView: View {
@@ -24,13 +23,7 @@ struct SettingsView: View {
             TabView {
                 Form {
                     Section("Morph API key") {
-                        if !model.keySuffix.isEmpty { Text("Saved in Keychain · ••••\(model.keySuffix)").foregroundStyle(.secondary) }
-                        SecureField("Enter a new API key", text: $form.key)
-                        HStack {
-                            Button("Save key") { if model.saveKey(form.key) { form.key = "" } }.disabled(form.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                            Button("Test connection") { model.testKey() }.disabled(model.keySuffix.isEmpty)
-                            Text(model.keyTestStatus).font(.caption).textSelection(.enabled)
-                        }
+                        APIKeyEntry(model: model)
                     }
                     Section("Startup") {
                         Toggle("Launch at login", isOn: Binding(get: { model.launchAtLogin }, set: { model.setLaunchAtLogin($0) }))
@@ -113,38 +106,5 @@ struct SettingsView: View {
         }
         .padding(24).frame(width: 610, height: 590)
         .onAppear { form.draft = model.settings; form.terms = form.draft.transcription.keyterms.joined(separator: "\n") }
-    }
-}
-
-struct PermissionView: View {
-    @ObservedObject var permissions: Permissions
-    let retry: () -> Void
-    let relaunch: () -> Void
-    var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Label("Let Morph Dictation work across apps", systemImage: "mic.circle.fill").font(.title2.bold())
-            Text("Microphone access records your voice while you dictate. Accessibility lets the global hotkey work and pastes finished text into your focused app. Audio is sent only to Morph and is never saved.")
-            HStack {
-                Label(permissions.microphone == .authorized ? "Microphone allowed" : "Microphone access", systemImage: permissions.microphone == .authorized ? "checkmark.circle.fill" : "mic")
-                Spacer()
-                Button("Allow microphone") { permissions.requestMicrophone() }.disabled(permissions.microphone == .authorized)
-            }
-            HStack {
-                Label(permissions.accessibility ? "Accessibility allowed" : "Accessibility access", systemImage: permissions.accessibility ? "checkmark.circle.fill" : "keyboard")
-                Spacer()
-                Button("Open Accessibility") { permissions.requestAccessibility() }.disabled(permissions.accessibility)
-            }
-            if permissions.needsInputMonitoring {
-                Text("The event tap could not start with Accessibility alone. Allow Input Monitoring, then choose Try again.").font(.callout)
-                Button("Allow Input Monitoring") { permissions.requestInputMonitoring() }.disabled(permissions.inputMonitoring)
-            }
-            Text("Enable Morph Dictation in System Settings. The app notices grants automatically; normally no relaunch is needed.").font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Button("Try again") { permissions.refresh(); retry() }
-                Button("Relaunch if needed", action: relaunch)
-                Spacer()
-                if permissions.ready { Label("Ready to dictate", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
-            }
-        }.padding(28).frame(width: 530)
     }
 }

@@ -12,12 +12,13 @@ import DictationMac
     private let menu = NSMenu()
     private var observation: AnyCancellable?
     private var settingsWindow: NSWindow?
-    private var permissionWindow: NSWindow?
+    private var setupWindow: NSWindow?
     init(model: AppModel, applicationBundle: ApplicationBundle) {
         self.model = model
         self.applicationBundle = applicationBundle
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         super.init()
+        installApplicationMenu()
         item.menu = menu; menu.delegate = self
         observation = model.objectWillChange.sink { [weak self] _ in DispatchQueue.main.async { self?.updateIcon() } }
         updateIcon()
@@ -39,12 +40,11 @@ import DictationMac
     }
     func menuWillOpen(_ menu: NSMenu) {
         menu.removeAllItems()
-        let status = NSMenuItem(title: model.status, action: nil, keyEquivalent: ""); status.isEnabled = false
+        let latency = model.lastLatency.map { String(format: " · Last: %.0f ms", $0) } ?? ""
+        let status = NSMenuItem(title: model.status + latency, action: nil, keyEquivalent: ""); status.isEnabled = false
         menu.addItem(status)
-        if let latency = model.lastLatency {
-            let last = NSMenuItem(title: String(format: "Last: %.0f ms", latency), action: nil, keyEquivalent: ""); last.isEnabled = false; menu.addItem(last)
-        }
         menu.addItem(.separator())
+        add("Open Morph Dictation", #selector(showSetup))
         if model.lastTranscript != nil { add("Copy last transcript", #selector(copyLast)) }
         let recent = NSMenuItem(title: "Recent dictations", action: nil, keyEquivalent: "")
         let submenu = NSMenu()
@@ -60,7 +60,6 @@ import DictationMac
         if !model.recovery.isEmpty { add("Recover a transcript…", #selector(showSettings)) }
         menu.addItem(.separator())
         add("Settings…", #selector(showSettings), ",")
-        add("Permissions…", #selector(showPermissions))
         add(model.paused ? "Resume dictation" : "Pause dictation", #selector(togglePause))
         add("Reconnect", #selector(reconnect))
         menu.addItem(.separator())
@@ -75,11 +74,37 @@ import DictationMac
         if settingsWindow == nil { settingsWindow = window(title: "Morph Dictation Settings", content: SettingsView(model: model)) }
         settingsWindow?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
     }
-    @objc func showPermissions() {
-        if permissionWindow == nil {
-            permissionWindow = window(title: "Morph Dictation Permissions", content: PermissionView(permissions: model.permissions, retry: { [weak self] in self?.model.refreshPermissions() }, relaunch: { [weak self] in self?.relaunch() }))
+    @objc func showSetup() {
+        if setupWindow == nil {
+            setupWindow = window(title: "Morph Dictation", content: SetupView(model: model, permissions: model.permissions,
+                settings: { [weak self] in self?.showSettings() }, relaunch: { [weak self] in self?.relaunch() }))
+            setupWindow?.styleMask.insert(.resizable)
+            setupWindow?.minSize = NSSize(width: 620, height: 500)
+            let availableHeight = (NSScreen.main?.visibleFrame.height ?? 800) - 80
+            setupWindow?.setContentSize(NSSize(width: 620, height: min(720, max(480, availableHeight))))
+            setupWindow?.center()
         }
-        permissionWindow?.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
+        setupWindow?.makeKeyAndOrderFront(nil); setupWindow?.makeMain(); NSApp.activate(ignoringOtherApps: true)
+    }
+    private func installApplicationMenu() {
+        let main = NSMenu()
+        let appItem = NSMenuItem(title: "Morph Dictation", action: nil, keyEquivalent: "")
+        let appMenu = NSMenu(title: "Morph Dictation"); appItem.submenu = appMenu
+        for (title, action, key) in [("Open Morph Dictation", #selector(showSetup), ""), ("Settings…", #selector(showSettings), ","), ("Quit Morph Dictation", #selector(quit), "q")] {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: key); item.target = self; appMenu.addItem(item)
+        }
+        main.addItem(appItem)
+        let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        let edit = NSMenu(title: "Edit"); editItem.submenu = edit
+        // Nil targets send standard commands to the focused native text view.
+        // In particular, the synthetic Cmd+V must use the same responder chain
+        // as a physical Cmd+V; setup never assigns the transcript to the editor.
+        for (title, action, key) in [("Undo", Selector(("undo:")), "z"), ("Cut", #selector(NSText.cut(_:)), "x"),
+                                     ("Copy", #selector(NSText.copy(_:)), "c"), ("Paste", #selector(NSText.paste(_:)), "v"),
+                                     ("Select All", #selector(NSText.selectAll(_:)), "a")] {
+            edit.addItem(withTitle: title, action: action, keyEquivalent: key)
+        }
+        main.addItem(editItem); NSApp.mainMenu = main
     }
     private func window<V: View>(title: String, content: V) -> NSWindow {
         let controller = NSHostingController(rootView: content)
