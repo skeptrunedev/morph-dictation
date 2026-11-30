@@ -7,6 +7,7 @@ public struct ApplicationBundle: Sendable {
     public let url: URL
     public let executableURL: URL
     public let iconURL: URL
+    public let relaunchHelperURL: URL
 
     public static func validate(_ bundle: Bundle = .main) throws -> Self {
         guard bundle.bundleURL.pathExtension == "app",
@@ -21,6 +22,10 @@ public struct ApplicationBundle: Sendable {
               FileManager.default.isExecutableFile(atPath: executable.path) else {
             throw invalid("The MorphDictation executable is missing or incorrectly named")
         }
+        let helper = bundle.bundleURL.appendingPathComponent("Contents/Helpers/MorphDictationRelaunch")
+        guard FileManager.default.isExecutableFile(atPath: helper.path) else {
+            throw invalid("The MorphDictationRelaunch helper is missing from Contents/Helpers")
+        }
         guard bundle.object(forInfoDictionaryKey: "LSUIElement") as? Bool == true else {
             throw invalid("LSUIElement must be enabled for the menu bar app")
         }
@@ -34,7 +39,7 @@ public struct ApplicationBundle: Sendable {
               FileManager.default.isReadableFile(atPath: icon.path) else {
             throw invalid("The app icon declared in Info.plist is missing from Contents/Resources")
         }
-        return Self(url: bundle.bundleURL, executableURL: executable, iconURL: icon)
+        return Self(url: bundle.bundleURL, executableURL: executable, iconURL: icon, relaunchHelperURL: helper)
     }
 
     private static func invalid(_ reason: String) -> DictationError {

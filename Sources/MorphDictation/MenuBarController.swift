@@ -2,18 +2,20 @@ import AppKit
 import SwiftUI
 import Combine
 import DictationCore
+import DictationMac
 
 @MainActor final class MenuBarController: NSObject, NSMenuDelegate {
     private let model: AppModel
-    private let applicationURL: URL
+    private let applicationBundle: ApplicationBundle
+    private var relaunchHelper: Process?
     private let item: NSStatusItem
     private let menu = NSMenu()
     private var observation: AnyCancellable?
     private var settingsWindow: NSWindow?
     private var permissionWindow: NSWindow?
-    init(model: AppModel, applicationURL: URL) {
+    init(model: AppModel, applicationBundle: ApplicationBundle) {
         self.model = model
-        self.applicationURL = applicationURL
+        self.applicationBundle = applicationBundle
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         super.init()
         item.menu = menu; menu.delegate = self
@@ -88,19 +90,43 @@ import DictationCore
     @objc private func togglePause() { model.togglePause() }
     @objc private func reconnect() { Task { await model.client.reconnectNow() } }
     @objc private func quit() {
-        if model.hasPendingDictations {
-            let alert = NSAlert(); alert.messageText = "Quit with unfinished or unsaved dictation?"
-            alert.informativeText = "Unfinished audio and recovery transcripts with History off are held only in memory and will be discarded."
-            alert.addButton(withTitle: "Keep dictating"); alert.addButton(withTitle: "Quit")
-            guard alert.runModal() == .alertSecondButtonReturn else { return }
-        }
+        guard confirmDiscardingPending(action: "Quit") else { return }
         NSApp.terminate(nil)
     }
+    private func confirmDiscardingPending(action: String) -> Bool {
+        if model.hasPendingDictations {
+            let alert = NSAlert(); alert.messageText = "\(action) with unfinished or unsaved dictation?"
+            alert.informativeText = "Unfinished audio and recovery transcripts with History off are held only in memory and will be discarded."
+            alert.addButton(withTitle: "Keep dictating"); alert.addButton(withTitle: action)
+            return alert.runModal() == .alertSecondButtonReturn
+        }
+        return true
+    }
     private func relaunch() {
-        let config = NSWorkspace.OpenConfiguration(); config.createsNewApplicationInstance = true
-        NSWorkspace.shared.openApplication(at: applicationURL, configuration: config) { [weak self] _, error in
-            if error == nil { DispatchQueue.main.async { NSApp.terminate(nil) } }
-            else if let error { Task { @MainActor in self?.model.notice("Relaunch failed: \(error.localizedDescription)") } }
+        guard relaunchHelper == nil, confirmDiscardingPending(action: "Relaunch") else { return }
+        let helper = Process(), acknowledgement = Pipe()
+        helper.executableURL = applicationBundle.relaunchHelperURL
+        helper.arguments = [String(getpid()), applicationBundle.url.path]
+        helper.standardOutput = acknowledgement
+        helper.standardError = acknowledgement
+        do { try helper.run() }
+        catch { model.notice("Relaunch failed: \(error.localizedDescription)"); return }
+        relaunchHelper = helper
+        Task {
+            do {
+                // Reading is off the main thread. Quit only once the helper has
+                // registered NOTE_EXIT for this PID; it cannot open an app yet.
+                let message = try await Task.detached {
+                    try acknowledgement.fileHandleForReading.read(upToCount: 6)
+                }.value
+                guard message == Data("READY\n".utf8) else {
+                    throw DictationError.local("The relaunch helper could not monitor this process. The app has stayed open; quit and open it manually.", code: "relaunch_failed")
+                }
+                NSApp.terminate(nil)
+            } catch {
+                relaunchHelper = nil
+                model.notice("Relaunch failed: \(error.localizedDescription)")
+            }
         }
     }
 }

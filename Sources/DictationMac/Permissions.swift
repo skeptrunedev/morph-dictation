@@ -23,15 +23,21 @@ import ApplicationServices
         if didChange { changed?() }
     }
     public func requestMicrophone() {
+        refresh()
+        guard microphone != .authorized else { return }
         if microphone == .denied || microphone == .restricted { openPrivacy("Microphone"); return }
         AVCaptureDevice.requestAccess(for: .audio) { [weak self] _ in Task { @MainActor in self?.refresh() } }
     }
     public func requestAccessibility() {
+        refresh()
+        guard !accessibility else { return }
         let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
         _ = AXIsProcessTrustedWithOptions(options)
         openPrivacy("Accessibility")
     }
     public func requestInputMonitoring() {
+        refresh()
+        guard !inputMonitoring else { return }
         _ = CGRequestListenEventAccess()
         openPrivacy("ListenEvent")
     }

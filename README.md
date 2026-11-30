@@ -13,13 +13,15 @@ cd /Users/skeptrune/morph-dictation/repository
 ./scripts/run.sh
 ```
 
-That command builds a release executable, assembles and signs a real `.app`, installs it to `~/Applications/Morph Dictation.app`, and opens it. Quit an existing instance before rebuilding. To install **without opening**:
+That command builds release executables, assembles and signs a real `.app`, installs it to `~/Applications/Morph Dictation.app`, and opens it. Quit all existing instances before installing; the installer refuses to replace a running app. To install **without opening**:
 
 ```bash
 ./scripts/install.sh
 ```
 
-`./scripts/build.sh` only builds `dist/Morph Dictation.app`. The app has `LSUIElement = YES`, a microphone usage description, and the audio-input entitlement. It has no Dock icon. App libraries are statically linked; Apple frameworks are the only runtime dependencies.
+Installation builds in a temporary directory beside `~/Applications`, moves the signed bundle into its final location, and removes the staging directory. It also removes the identity-checked legacy build bundles at this repository's `dist/Morph Dictation.app` and `~/morph-dictation/dist/Morph Dictation.app`. `run.sh` and `launch-check.sh` use the same installer, so successful installation leaves only the installed copy among these locations. An unrelated app or symlink at a cleanup path causes an explicit refusal instead of deletion.
+
+`./scripts/build.sh` alone still builds `dist/Morph Dictation.app` for development; do not open or grant permissions to that copy. You can supply an absolute output `.app` path. A subsequent install removes the default build output. The app has `LSUIElement = YES`, a microphone usage description, and the audio-input entitlement. It has no Dock icon. The small signed relaunch helper lives inside `Contents/Helpers`; it is not a second `.app`. App libraries are statically linked; Apple frameworks are the only runtime dependencies.
 
 To verify the installed app's normal launch path:
 
@@ -35,7 +37,7 @@ For a check without opening the GUI:
 "$HOME/Applications/Morph Dictation.app/Contents/MacOS/MorphDictation" --check-bundle
 ```
 
-That command validates the bundle identifier, executable, menu-bar flag, microphone usage description, and packaged icon, then loads settings using the production initializer in the app's own preferences domain. It opens no devices or sockets and does not access Keychain. Every build runs it automatically. `swift test` also runs the executable in temporary `.app` bundles to cover both valid packaging and explicit failures for incorrect identity, missing resources/usage descriptions, and unbundled execution.
+That command validates the bundle identifier, executable, relaunch helper, menu-bar flag, microphone usage description, and packaged icon, then loads settings using the production initializer in the app's own preferences domain. It opens no devices or sockets and does not access Keychain. Every build runs it automatically. `swift test` also runs the executable in temporary `.app` bundles to cover both valid packaging and explicit failures for incorrect identity, missing resources/helpers/usage descriptions, and unbundled execution.
 
 The original launch crash came from `UserDefaults(suiteName: "com.morph.dictation")!`. Foundation explicitly rejects the current application's bundle identifier as a suite name, returning `nil` in the real app. Tests used injected suites, and the smoke executable had a different identity, so neither exercised that failure. Settings now use `UserDefaults.standard`, the correct API for the same `com.morph.dictation` preferences domain; no alternate domain or migration is used. Keychain's service identifier is shared explicitly by the app and CLI, independent of the CLI's bundle identity. Resources are packaged in `Contents/Resources`; there are no `Bundle.module` lookups or external SwiftPM resource bundles.
 
@@ -54,13 +56,19 @@ The scripts accommodate this machine's mixed Command Line Tools installation by 
 6. Close Settings and the permission window. Open TextEdit, choose a blank document, and place the cursor in it. Hold **Right Option**, say “testing one two three,” and release. The pill should show listening, then transcribing, then disappear as text is pasted.
 7. Open the menu to see **Last: … ms**. That figure is key release to paste-event dispatch, excluding the clipboard-restoration wait.
 
-Permission requests are made only by buttons in the explanation window. Building and tests never request Microphone, Accessibility, or Input Monitoring. Launch at login is off by default and changes only when you explicitly toggle it.
+Permission requests are made only by buttons in the explanation window. Each permission button disables when its own grant is detected, including Accessibility and Input Monitoring. Building and tests never request Microphone, Accessibility, or Input Monitoring. Launch at login is off by default and changes only when you explicitly toggle it.
+
+Only one GUI instance runs per user. Opening the app again reveals the running instance's Permissions window when grants are missing, or Settings when ready. A duplicate process exits before starting microphone, hotkey, or networking services. A kernel-held lock also handles simultaneous launches and is released automatically after a crash; do not delete `~/Library/Application Support/Morph Dictation/instance.lock` while the app is running.
+
+**Relaunch if needed** first confirms any unsaved dictation, starts the bundled helper, and requests normal quit only after that helper acknowledges its process-exit monitor. The helper opens the replacement only after the old PID has actually exited, using normal Launch Services instance reuse. If shutdown is stuck, it waits rather than spawning another app. Finish quitting the old instance before manually reopening. Before installing this upgrade, quit any duplicate instances left by the previous version.
 
 For Fn/Globe, first set System Settings → Keyboard → **Press globe key to → Do nothing**. Password fields enable Secure Input, so the menu reports **Hotkey paused: a password field is active**. Leave the password field to resume.
 
 **Signing and rebuilds**
 
 No valid signing identity was present during development, so the installed build is **ad-hoc signed**. Its bundle identifier is `com.morph.dictation`. After an ad-hoc rebuild, macOS can invalidate Accessibility and Keychain code-signature trust even though the path stays the same. Remove the old Accessibility entry and add the rebuilt app again. Check Input Monitoring too if the hotkey remains unavailable. If a Keychain access error appears after rebuilding, re-enter your API key in Settings and authorize its access. If that fails, manage the item’s Access Control in Keychain Access, or delete the `com.morph.dictation` / `morph-api-key` item there and save the key again.
+
+**Stale-bundle Accessibility trap:** two bundles can have the same name and identifier but different paths and code hashes. A grant attached to `~/morph-dictation/dist/Morph Dictation.app` or `repository/dist/Morph Dictation.app` does not grant access to the installed copy. The installer now removes both known stale outputs. If Accessibility still appears allowed in System Settings while the app reports it missing, remove the old entry and explicitly add `~/Applications/Morph Dictation.app` using `+`. Remove any other development copies you created manually before granting access. Always grant the installed path after installation has finished.
 
 For stable signing when you have an Apple Development certificate:
 
@@ -145,7 +153,8 @@ The menu retains the latest message until the next recording. Error/notice pills
 |---|---|
 | `invalid_app_bundle` / Invalid app bundle | Run `scripts/install.sh` to restore the required identity, metadata, executable, and icon. Run the installed `.app`, not the bare SwiftPM executable. `--check-bundle` prints the exact failed requirement and exits 78. |
 | `invalid_endpoint` | The built-in realtime URL or its diagnostic form is invalid. Rebuild from the source; this is an implementation error, not a credential problem. |
-| Relaunch failed | The message includes Launch Services' error. Quit through the menu and open the installed copy manually; rerun the launch check if it persists. |
+| Relaunch failed / `relaunch_failed` | If the helper cannot start or register its exit monitor, the app stays open. Quit through the menu and open the installed copy manually. A failure to reopen after exit is logged under subsystem `com.morph.dictation`, category `relaunch`; check the installed bundle with `--check-bundle`. |
+| Could not acquire the single-instance lock | Check permissions on `~/Library/Application Support/Morph Dictation`. Do not remove the lock while another instance runs; the OS releases it automatically on exit. |
 | Add/enter your Morph API key; `missing_api_key` | Save a key from https://www.morphllm.com/dashboard/api-keys in Settings, then Test connection. |
 | `authentication_error`, `invalid_api_key`, HTTP 401 | Replace the invalid/disabled key. Retries stop until a key is saved. |
 | `quota_exceeded_error`, HTTP 402 | Check billing at https://www.morphllm.com/dashboard, then save/test your valid key to reconnect. |
@@ -182,6 +191,8 @@ The menu retains the latest message until the next recording. Error/notice pills
 | `usage`, `invalid_key_input`, `wav_read_failed`, `empty_wav`, `missing_transcript`, smoke timeout | Use a real speech WAV and the documented CLI syntax. Do not pass the key in argv. Inspect `afinfo` output; a zero-second WAV is a synthesis failure, not an API failure. |
 | Destination contains a different app | The installer refused to overwrite an unrelated bundle. Choose another destination manually. |
 | Quit Morph Dictation before replacing it | Quit through the menu, then rerun the build/install command. |
+| A different or invalid app was not changed / refusing a symlinked bundle | Inspect the path printed by the installer. It will not overwrite or delete unrelated bundles or symlinks, including at legacy cleanup paths. |
+| Install rollback needs attention | The installer prints the preserved previous-app path. Restore it manually before retrying; it is retained rather than deleted if rollback fails. |
 
 **Acceptance checklist**
 

@@ -132,11 +132,11 @@ struct PermissionView: View {
             HStack {
                 Label(permissions.accessibility ? "Accessibility allowed" : "Accessibility access", systemImage: permissions.accessibility ? "checkmark.circle.fill" : "keyboard")
                 Spacer()
-                Button("Open Accessibility") { permissions.requestAccessibility() }
+                Button("Open Accessibility") { permissions.requestAccessibility() }.disabled(permissions.accessibility)
             }
             if permissions.needsInputMonitoring {
                 Text("The event tap could not start with Accessibility alone. Allow Input Monitoring, then choose Try again.").font(.callout)
-                Button("Allow Input Monitoring") { permissions.requestInputMonitoring() }
+                Button("Allow Input Monitoring") { permissions.requestInputMonitoring() }.disabled(permissions.inputMonitoring)
             }
             Text("Enable Morph Dictation in System Settings. The app notices grants automatically; normally no relaunch is needed.").font(.caption).foregroundStyle(.secondary)
             HStack {

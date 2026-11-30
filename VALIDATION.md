@@ -1,5 +1,17 @@
 # Build-session validation — 2026-11-30
 
+**Permission, instance, and installation fixes**
+
+The latest update was tested without installing, opening, or quitting the user's running app. `./scripts/test.sh` passes **38 tests**: 15 core, 15 macOS-adapter/lifecycle, and 8 bundle/installation tests. Shell syntax checks pass for the changed build/install/check scripts.
+
+- Accessibility and Input Monitoring buttons now disable on their own grants, matching Microphone. Permission request methods also refresh and return immediately for an existing grant.
+- New GUI processes acquire a per-user kernel file lock before starting services. Duplicate processes request the owner's primary window and exit; normal Launch Services reopen events show that window as well. Separate test subprocesses verify contention, simultaneous acquisition, normal release, and release after abnormal termination, using only temporary lock files.
+- Relaunch uses a separately signed helper within the app bundle. The parent requests quit only after the helper acknowledges a registered process-exit monitor; the helper waits for the old PID's exit before opening the app. A test observes an isolated child process and verifies that the monitor cannot complete while it is alive, including the already-exited case. The live GUI relaunch/window behavior remains for manual verification.
+- Installation builds in temporary staging, moves the bundle into place, removes the staging directory and both known stale `dist` bundles, and refuses unrelated identities or symlinks. Fixture tests exercise the actual placement script in temporary directories; they verify source removal, old-copy cleanup, and refusal before modifying an unrelated bundle. Missing-helper packaging is now covered by the headless bundle tests.
+- No install or GUI launch-check was run for this update, as requested. The installed app and its processes were left untouched. Once ready, quit all old instances and run `./scripts/launch-check.sh` to install and check the new version. Then verify button states, opening an already-running app, and **Relaunch if needed** interactively.
+
+The sections below retain the earlier build and launch-crash investigation results; they describe earlier revisions.
+
 The original build installed `~/Applications/Morph Dictation.app` without opening its GUI. The subsequent launch-crash fix rebuilt and reinstalled that app and attempted the normal GUI launch check described below. No Microphone, Accessibility, Input Monitoring, or login-item permission was requested. No real microphone was opened and no keys were posted to another app.
 
 **Launch-crash fix and installed-app check**

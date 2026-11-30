@@ -8,16 +8,33 @@ import DictationMac
     private var menu: MenuBarController?
     private var overlay: RecordingPanel?
     private let applicationBundle: ApplicationBundle
+    private var revealObserver: NSObjectProtocol?
+    private var revealRequested = false
     init(applicationBundle: ApplicationBundle) {
         self.applicationBundle = applicationBundle
         super.init()
+        // Register before acquiring the lease so simultaneous launches cannot
+        // lose a reveal request while the winning process is initializing.
+        revealObserver = DistributedNotificationCenter.default().addObserver(forName: SingleInstance.revealNotification, object: SingleInstance.user, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.showPrimaryWindow() }
+        }
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         let model = AppModel(); self.model = model
-        menu = MenuBarController(model: model, applicationURL: applicationBundle.url); overlay = RecordingPanel(model: model)
+        menu = MenuBarController(model: model, applicationBundle: applicationBundle); overlay = RecordingPanel(model: model)
         model.start()
         if !model.permissions.ready || model.permissions.needsInputMonitoring { menu?.showPermissions() }
+        else if revealRequested { menu?.showSettings() }
+    }
+    private func showPrimaryWindow() {
+        guard let model, let menu else { revealRequested = true; return }
+        if !model.permissions.ready || model.permissions.needsInputMonitoring { menu.showPermissions() }
+        else { menu.showSettings() }
+    }
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        showPrimaryWindow()
+        return false
     }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model else { return .terminateNow }
@@ -63,9 +80,14 @@ import DictationMac
             catch { fputs("\(error.localizedDescription)\n", stderr); exit(1) }
             return
         }
-        let app = NSApplication.shared
         let delegate = AppDelegate(applicationBundle: applicationBundle)
+        let lease: InstanceLock
+        do {
+            guard let acquired = try SingleInstance.acquire() else { SingleInstance.revealExisting(); return }
+            lease = acquired
+        } catch { fputs("Could not acquire the single-instance lock: \(error.localizedDescription)\n", stderr); exit(1) }
+        let app = NSApplication.shared
         app.delegate = delegate
-        withExtendedLifetime(delegate) { app.run() }
+        withExtendedLifetime((delegate, lease)) { app.run() }
     }
 }

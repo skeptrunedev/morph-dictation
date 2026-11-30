@@ -10,17 +10,20 @@ struct CheckFailure: LocalizedError {
     @MainActor static func main() async {
         do {
             let arguments = Array(CommandLine.arguments.dropFirst())
-            guard arguments.count == 2 else { throw CheckFailure(message: "Usage: app-control.sh --assert-stopped|--check /path/to/Morph Dictation.app") }
-            let url = URL(fileURLWithPath: arguments[1]).standardizedFileURL.resolvingSymlinksInPath()
-            guard let bundle = Bundle(url: url), bundle.bundleIdentifier == AppIdentity.bundleIdentifier else {
-                throw CheckFailure(message: "The target is not the com.morph.dictation app bundle.")
+            guard arguments == ["--assert-stopped"] || (arguments.count == 2 && arguments[0] == "--check") else {
+                throw CheckFailure(message: "Usage: app-control.sh --assert-stopped | --check /path/to/Morph Dictation.app")
             }
             let existing = NSRunningApplication.runningApplications(withBundleIdentifier: AppIdentity.bundleIdentifier)
                 .filter { !$0.isTerminated }
             guard existing.isEmpty else { throw CheckFailure(message: "Quit the existing Morph Dictation instance first. The check will not replace or quit an existing session.") }
             switch arguments[0] {
             case "--assert-stopped": return
-            case "--check": try await check(url)
+            case "--check":
+                let url = URL(fileURLWithPath: arguments[1]).standardizedFileURL.resolvingSymlinksInPath()
+                guard let bundle = Bundle(url: url), bundle.bundleIdentifier == AppIdentity.bundleIdentifier else {
+                    throw CheckFailure(message: "The target is not the com.morph.dictation app bundle.")
+                }
+                try await check(url)
             default: throw CheckFailure(message: "Unknown launch-check operation.")
             }
         } catch {
@@ -38,7 +41,7 @@ struct CheckFailure: LocalizedError {
         let before = try crashReports(at: reports)
         let started = Date()
         let configuration = NSWorkspace.OpenConfiguration()
-        configuration.createsNewApplicationInstance = true
+        configuration.createsNewApplicationInstance = false
         // Use the normal GUI startup path, without testing arguments or mocked services.
         let app: NSRunningApplication = try await withCheckedThrowingContinuation { continuation in
             NSWorkspace.shared.openApplication(at: url, configuration: configuration) { app, error in

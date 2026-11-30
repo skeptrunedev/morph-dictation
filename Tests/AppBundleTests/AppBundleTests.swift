@@ -16,8 +16,11 @@ struct AppBundleTests {
         let bundle = temporary.appendingPathComponent("Morph Dictation.app")
         let macOS = bundle.appendingPathComponent("Contents/MacOS")
         let resources = bundle.appendingPathComponent("Contents/Resources")
+        let helpers = bundle.appendingPathComponent("Contents/Helpers")
         try FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: resources, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: helpers, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: root.appendingPathComponent(".build/debug/MorphDictationRelaunch"), to: helpers.appendingPathComponent("MorphDictationRelaunch"))
         try FileManager.default.copyItem(at: executable, to: macOS.appendingPathComponent("MorphDictation"))
         try FileManager.default.copyItem(at: root.appendingPathComponent("Resources/Info.plist"), to: bundle.appendingPathComponent("Contents/Info.plist"))
         try FileManager.default.copyItem(at: root.appendingPathComponent("Resources/AppIcon.icns"), to: resources.appendingPathComponent("AppIcon.icns"))
@@ -73,6 +76,14 @@ struct AppBundleTests {
         }
         #expect(status == 78)
         #expect(error.contains("Contents/Resources"))
+    }
+
+    @Test func missingRelaunchHelperIsReported() throws {
+        let (status, _, error) = try check { bundle in
+            try FileManager.default.removeItem(at: bundle.appendingPathComponent("Contents/Helpers/MorphDictationRelaunch"))
+        }
+        #expect(status == 78)
+        #expect(error.contains("Contents/Helpers"))
     }
 
     @Test func missingMicrophoneUsageDescriptionIsRejectedBeforeAnyPermissionRequest() throws {
