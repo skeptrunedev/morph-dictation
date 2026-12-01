@@ -1,4 +1,6 @@
-# Validation — 2026-11-30
+# Validation log, 2026-11-30
+
+Codex's notes from each revision of the build, newest first. "Reference checks" are the numbered items in the manual acceptance checklist in [reference.md](reference.md).
 
 **Type as I talk revision**
 
@@ -14,7 +16,7 @@ Implementation review:
 - The pill has a meter/spinner and no text except the requested Copied notification. Setup has no Listening/preview line; its editor receives the actual keyboard events. The renamed default-on setting retains the existing stored preference. New logs record first confirmed live typing and per-turn swap counts or a reason for skipping. No live text or target field contents enter logs/History.
 - The smoke executable freezes its accumulated live text when the final result arrives and prints the same `LiveTextSwap` counts after the transcript. It measures reception, not GUI typing, and sends no keyboard events. `--no-type-as-i-talk` skips the live session; the old `--no-live-preview` spelling remains an alias.
 
-Runtime verification remains for the user: README checks 4 and 21–24, 28–31 cover untouched clipboard, Right Option modifiers, in-place correction, cancellation, focus/key interruption, overlapping turns, late deltas, refusal/fallback, and Unicode. Custom editors and automatic substitutions need particular attention: macOS provides no atomic focus-and-edit transaction or universal Delete semantics. On an observed mismatch the app stops rather than attempting an unverified correction. The delivery confirmation deadline is 0.5 seconds and is not a fixed typing delay; actual latency has not been measured in this session.
+Runtime verification remains for the user: Reference checks 4 and 21–24, 28–31 cover untouched clipboard, Right Option modifiers, in-place correction, cancellation, focus/key interruption, overlapping turns, late deltas, refusal/fallback, and Unicode. Custom editors and automatic substitutions need particular attention: macOS provides no atomic focus-and-edit transaction or universal Delete semantics. On an observed mismatch the app stops rather than attempting an unverified correction. The delivery confirmation deadline is 0.5 seconds and is not a fixed typing delay; actual latency has not been measured in this session.
 
 
 **Keychain launch freeze, network churn, and capture rebuild revision**
@@ -27,7 +29,7 @@ Root causes were established from source and existing log metadata before editin
 
 The release executables build successfully with the command below. `git diff --check` passes. No app was assembled, installed, launched, or quit; no Keychain item was accessed, permission requested, microphone opened, or live API check run. The installed app was left untouched. The compiler reports only the existing optional Command Line Tools search-path linker warnings.
 
-The smoke and launch checks remain for the user. README checks 25–27 cover the pending Keychain prompt with responsive UI/Quit, an idle Tailscale session plus real route transitions/wake, and unchanged-input versus actual input-change capture with preview both on and off. Those runtime checks have not been performed for this revision. New source/reason and format metadata in the log make any remaining notification churn diagnosable without recording audio or transcripts.
+The smoke and launch checks remain for the user. Reference checks 25–27 cover the pending Keychain prompt with responsive UI/Quit, an idle Tailscale session plus real route transitions/wake, and unchanged-input versus actual input-change capture with preview both on and off. Those runtime checks have not been performed for this revision. New source/reason and format metadata in the log make any remaining notification churn diagnosable without recording audio or transcripts.
 
 **Live preview revision**
 
@@ -43,7 +45,7 @@ The setup editor previously started at a fixed 560-point width inside an initial
 
 The release build and `git diff --check` pass. No app was installed, launched, or quit. After installing, verify long dictation in the setup box, narrow/wide window resizing, vertical scrolling, and horizontal trackpad gestures: both margins should remain visible, with no lost or overwritten text.
 
-The paste, hotkey, permission-recovery, and microphone revision is built in `/Users/skeptrune/morph-dictation/repository`. The release products are `MorphDictation` and `dictation-smoke`. No installation, GUI launch, quit, permission request, live microphone capture, or key posting was performed during this change. The user's installed app and running processes were left untouched.
+The paste, hotkey, permission-recovery, and microphone revision is built in this checkout. The release products are `MorphDictation` and `dictation-smoke`. No installation, GUI launch, quit, permission request, live microphone capture, or key posting was performed during this change. The user's installed app and running processes were left untouched.
 
 **Build verification**
 
@@ -78,7 +80,7 @@ This change built the executables only. It did not assemble another `.app` copy 
 Quit all old app instances before running the installer. Then:
 
 ```bash
-cd /Users/skeptrune/morph-dictation/repository
+cd morph-dictation
 ./scripts/launch-check.sh
 ./scripts/smoke.sh
 ```
@@ -87,7 +89,7 @@ The launch check builds and installs via temporary staging, opens the installed 
 
 Next, open the installed app and complete setup. Verify the key result, live Microphone and Accessibility states, the configured-hotkey instruction, and a real dictation into the focused box. Confirm Listening → Transcribing → Inserted with latency, restored clipboard contents, and that the overlay never steals focus. Check the exact error using an invalid key, then restore a valid one. Before successful insertion, relaunch should reopen setup; after success, launch should stay in the menu bar and **Open Morph Dictation** should still reveal setup.
 
-The README includes the full manual acceptance checklist, stale-bundle Accessibility trap, and ad-hoc signing re-grant instructions. Live monitor behavior, Dvorak paste, non-text focus detection, slow-app clipboard consumption, animation, stale-build grant recovery, sleep cancellation, AirPods release, and uninstall remain unverified in this session. They require the manual checks in the README; no system permissions or running app were touched here.
+The reference includes the full manual acceptance checklist, stale-bundle Accessibility trap, and ad-hoc signing re-grant instructions. Live monitor behavior, Dvorak paste, non-text focus detection, slow-app clipboard consumption, animation, stale-build grant recovery, sleep cancellation, AirPods release, and uninstall remain unverified in this session. They require the manual checks in the README; no system permissions or running app were touched here.
 
 **Earlier real Morph API measurements**
 

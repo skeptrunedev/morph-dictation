@@ -19,6 +19,6 @@ bundle="$staging/Morph Dictation.app"
 ./scripts/build.sh "$bundle"
 ./scripts/app-control.sh --assert-stopped
 ./scripts/place-bundle.sh "$bundle" "$destination" \
-  "$PWD/dist/Morph Dictation.app" "$HOME/morph-dictation/dist/Morph Dictation.app"
+  "$PWD/dist/Morph Dictation.app"
 codesign --verify --strict --verbose=2 "$destination"
 printf 'Installed, not opened: %s\n' "$destination"

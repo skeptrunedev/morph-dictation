@@ -13,7 +13,7 @@ then
     echo 'System speech synthesis was empty; using the existing local Flite fixture generator.' >&2
     .build/flite-2.2/bin/flite -voice slt -t "Testing one two three. This is a dictation test." -o "$output"
   else
-    echo 'System speech synthesis produced no audio. Supply a speech WAV explicitly; see README.' >&2
+    echo 'System speech synthesis produced no audio. Supply a speech WAV explicitly; see docs/reference.md.' >&2
     exit 1
   fi
 fi
