@@ -2,6 +2,7 @@ package com.skeptrune.dictation
 
 import android.Manifest.permission.RECORD_AUDIO
 import android.content.Context
+import android.content.res.Configuration
 import android.content.pm.PackageManager.PERMISSION_GRANTED
 import android.graphics.Canvas
 import android.graphics.Paint
@@ -10,6 +11,7 @@ import android.text.InputType
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.view.WindowInsets
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
@@ -81,12 +83,13 @@ open class VoiceService : InputMethodService() {
     override fun onEvaluateFullscreenMode() = false
 
     override fun onCreateInputView(): View {
+        val compact = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val margin = dp(if (compact) 10 else 20)
+        val measured = Preferences(this).keyboardHeightPx
         source = label("Morph Dictation", 15, mint, true)
         timer = label("", 15, muted).apply { gravity = Gravity.END }
         preview = label("Listening…", 19).apply {
-            minLines = 3
-            maxLines = 3
-            gravity = Gravity.BOTTOM
+            gravity = Gravity.CENTER_VERTICAL
         }
         levels = Levels(this)
         done = action("Done", true) {
@@ -100,13 +103,27 @@ open class VoiceService : InputMethodService() {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(ink)
-            setPadding(dp(22), dp(20), dp(22), dp(20))
+            // The keyboard switcher and down arrow sit over the IME window.
+            // Reserve their touch targets inside the measured height.
+            fun size(barsBottom: Int, navBottom: Int) {
+                val controls = maxOf(barsBottom, dp(48))
+                setPadding(dp(22), margin, dp(22), controls + margin)
+                minimumHeight = if (measured > 0) measured else {
+                    minOf(dp(350) + navBottom, resources.displayMetrics.heightPixels / 2)
+                }
+            }
+            size(0, 0)
+            setOnApplyWindowInsetsListener { view, insets ->
+                val root = view.rootWindowInsets ?: insets
+                size(root.getInsets(WindowInsets.Type.systemBars() or
+                    WindowInsets.Type.mandatorySystemGestures()).bottom,
+                    root.getInsets(WindowInsets.Type.navigationBars()).bottom)
+                insets
+            }
             row(pair(source, timer))
-            row(preview, 8)
-            addView(levels, LinearLayout.LayoutParams(-1, dp(48)).apply {
-                topMargin = dp(12)
-            })
-            row(pair(action("Cancel") { leave() }, done), 18)
+            addView(preview, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(levels, LinearLayout.LayoutParams(-1, dp(if (compact) 24 else 48)))
+            row(pair(action("Cancel") { leave() }, done), if (compact) 8 else 18)
         }
     }
 

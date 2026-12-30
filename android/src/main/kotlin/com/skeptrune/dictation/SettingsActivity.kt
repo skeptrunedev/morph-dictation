@@ -41,11 +41,24 @@ class SettingsActivity : Activity() {
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        val practice = field("Try dictation here").apply {
+            minLines = 2
+            maxLines = 5
+            contentDescription = "Practice"
+        }
         val scroll = ScrollView(this).apply {
             setBackgroundColor(ink)
             setOnApplyWindowInsetsListener { view, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
                 view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                // Only the editor can see the height of the regular keyboard.
+                // Ignore password/number layouts and our own voice panel.
+                if (practice.hasFocus() && insets.isVisible(WindowInsets.Type.ime())) {
+                    val ime = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
+                    if (ime != null && ime.substringBefore('/') != packageName) {
+                        prefs.keyboardHeightPx = insets.getInsets(WindowInsets.Type.ime()).bottom
+                    }
+                }
                 insets
             }
         }
@@ -60,11 +73,7 @@ class SettingsActivity : Activity() {
         status = label("", 15, mint)
         stack.row(status, 8)
         stack.row(label("Tap your keyboard mic, speak, then tap Done. Your words appear at the cursor.", 16, muted), 16)
-        stack.row(field("Try dictation here").apply {
-            minLines = 2
-            maxLines = 5
-            contentDescription = "Practice"
-        }, 14)
+        stack.row(practice, 14)
         stack.row(Switch(this).apply {
             text = "On device only"
             textSize = 18f

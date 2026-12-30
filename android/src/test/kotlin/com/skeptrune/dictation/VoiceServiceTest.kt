@@ -1,9 +1,12 @@
 package com.skeptrune.dictation
 
 import android.Manifest.permission.RECORD_AUDIO
+import android.graphics.Insets
 import android.os.Looper
 import android.text.InputType
+import android.view.View.MeasureSpec
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.view.inputmethod.BaseInputConnection
 import android.view.inputmethod.EditorInfo
 import android.widget.Button
@@ -76,6 +79,31 @@ class VoiceServiceTest {
         (0 until buttons.childCount).map { buttons.getChildAt(it) as Button }
             .single { it.text == label }.performClick()
         main.idleFor(20, java.util.concurrent.TimeUnit.MILLISECONDS)
+    }
+
+    @Test fun voiceMatchesMeasuredKeyboardAndClearsNavigationControls() {
+        val height = keyboard.dp(390)
+        Preferences(keyboard).keyboardHeightPx = height
+        val view = keyboard.onCreateInputView() as ViewGroup
+        val actions = view.getChildAt(view.childCount - 1) as ViewGroup
+        fun checkLayout(bottomGap: Int) {
+            view.measure(MeasureSpec.makeMeasureSpec(keyboard.dp(400), MeasureSpec.EXACTLY),
+                MeasureSpec.makeMeasureSpec(keyboard.dp(860), MeasureSpec.AT_MOST))
+            view.layout(0, 0, view.measuredWidth, view.measuredHeight)
+            assertEquals(height, view.height)
+            assertEquals(bottomGap, view.height - actions.bottom)
+            for (i in 0 until actions.childCount) {
+                val button = actions.getChildAt(i)
+                assertTrue(button.height >= keyboard.dp(48))
+                assertTrue(actions.top + button.bottom <= height - bottomGap)
+            }
+        }
+        checkLayout(keyboard.dp(48) + keyboard.dp(20))
+        val gestures = keyboard.dp(70)
+        view.dispatchApplyWindowInsets(WindowInsets.Builder()
+            .setInsets(WindowInsets.Type.mandatorySystemGestures(), Insets.of(0, 0, 0, gestures))
+            .build())
+        checkLayout(gestures + keyboard.dp(20))
     }
 
     @Test fun passwordsNeverStartRecording() {

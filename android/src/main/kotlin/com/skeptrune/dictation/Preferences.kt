@@ -13,6 +13,17 @@ import javax.crypto.spec.GCMParameterSpec
 class Preferences(context: Context) {
     private val prefs = context.getSharedPreferences("dictation", Context.MODE_PRIVATE)
 
+    // Insets are physical pixels. Only reuse a measurement for the same display
+    // configuration, never across rotations or changes to Android display size.
+    private val heightKey = context.resources.run {
+        "keyboardHeight.${configuration.orientation}.${displayMetrics.widthPixels}.${displayMetrics.densityDpi}"
+    }
+    var keyboardHeightPx: Int
+        get() = prefs.getInt(heightKey, 0)
+        set(value) {
+            if (value > 0 && value != keyboardHeightPx) prefs.edit().putInt(heightKey, value).apply()
+        }
+
     var localOnly: Boolean
         get() = prefs.getBoolean("localOnly", false)
         set(value) = prefs.edit().putBoolean("localOnly", value).apply()

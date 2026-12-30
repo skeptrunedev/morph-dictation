@@ -12,6 +12,8 @@ Tap the mic on FUTO Keyboard, talk, then tap **Done**. Morph Dictation puts the 
 4. Under **Manage keyboards**, keep your regular typing keyboard and enable **Morph Dictation**. FUTO Keyboard 0.1.30 uses Android’s first voice keyboard, so disable other voice keyboards, including the standalone **FUTO Voice Input**.
 5. Open **FUTO voice settings** and turn on **Disable built-in voice input**. Tap the mic in the practice field to try it.
 
+Opening the practice field with your typing keyboard teaches Morph its height. Repeat this after changing keyboard size or rotating the phone. The voice panel leaves space below **Cancel** and **Done** for Android’s keyboard controls.
+
 Add names and technical terms under **Vocabulary** to help both models spell them. Tap **Done** within five minutes. At five minutes the recording finishes automatically.
 
 ## Privacy
