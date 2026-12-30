@@ -10,6 +10,16 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+fun vocabularyTerms(value: String) =
+    value.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+fun validVocabulary(value: String): Boolean {
+    if (value.any { it == '<' || it == '>' || (it.isISOControl() && it != '\n') }) return false
+    val terms = vocabularyTerms(value)
+    // Morph counts the context after joining keyterms with a comma and space.
+    return terms.size <= 100 && terms.joinToString(", ").length <= 2000
+}
+
 class Preferences(context: Context) {
     private val prefs = context.getSharedPreferences("dictation", Context.MODE_PRIVATE)
 
@@ -32,7 +42,7 @@ class Preferences(context: Context) {
         get() = prefs.getString("terms", "Morph")!!
         set(value) = prefs.edit().putString("terms", value).apply()
 
-    val terms get() = vocabulary.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    val terms get() = vocabularyTerms(vocabulary)
     val hasKey get() = prefs.contains("key")
 
     private fun secret(): SecretKey {

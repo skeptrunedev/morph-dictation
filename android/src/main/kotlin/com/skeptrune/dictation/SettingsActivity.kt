@@ -113,14 +113,13 @@ class SettingsActivity : Activity() {
         }), 12)
 
         stack.row(label("Vocabulary", 20, white, true), 24)
-        stack.row(label("Separate names and technical terms with commas. Both models use these hints.", 15, muted), 6)
+        stack.row(label("Separate names and terms with commas or new lines. Moonshine uses these on your phone. Morph receives them during cloud dictation.", 15, muted), 6)
         val terms = field("Names and terms").apply { setText(prefs.vocabulary) }
         stack.row(terms, 12)
         stack.row(action("Save vocabulary") {
             val value = terms.text.toString()
-            if (value.length >= 2000 || value.split(',', '\n').size > 100 ||
-                value.any { it == '<' || it == '>' || (it.isISOControl() && it != '\n') }) {
-                terms.error = "Use up to 100 terms, under 2,000 characters, without angle brackets."
+            if (!validVocabulary(value)) {
+                terms.error = "Use up to 100 terms and 2,000 characters including separators. Avoid angle brackets and control characters."
             } else {
                 prefs.vocabulary = value
                 Toast.makeText(this, "Vocabulary saved", Toast.LENGTH_SHORT).show()
