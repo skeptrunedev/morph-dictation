@@ -3,6 +3,7 @@ package com.skeptrune.dictation
 import android.app.Activity
 import android.app.Instrumentation
 import android.os.Bundle
+import android.util.Base64
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -10,10 +11,15 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 
-/** Runs on an attached phone, using only a public audio fixture. */
+/** Runs on an attached phone with a fixture. Never opens the microphone. */
 class DeviceCheck : Instrumentation() {
+    private var additions: String? = null
+    private var vocabularySample = false
+
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
+        additions = arguments?.getString("addVocabulary")
+        vocabularySample = arguments?.getString("vocabularySample") == "1"
         start()
     }
 
@@ -24,6 +30,17 @@ class DeviceCheck : Instrumentation() {
         fun report(status: String) = sendStatus(0, Bundle().apply { putString("progress", status) })
         try {
             val prefs = Preferences(context)
+            val existing = prefs.terms
+            additions?.let {
+                val extra = Base64.decode(it, Base64.DEFAULT).toString(Charsets.UTF_8).replace("\r\n", "\n")
+                val merged = (existing + vocabularyTerms(extra)).distinct()
+                val value = merged.joinToString(", ")
+                check(validVocabulary(extra) && validVocabulary(value)) { "Invalid or oversized vocabulary" }
+                if (merged != existing) prefs.vocabulary = value
+                check(prefs.terms == merged)
+            }
+            val terms = prefs.terms
+            report("Vocabulary: ${terms.size} terms, ${terms.size - existing.size} added")
             val key = File(context.noBackupFilesDir, "setup")
             if (key.exists()) {
                 val value = try { key.readText().trim() } finally { check(key.delete()) }
@@ -70,8 +87,16 @@ class DeviceCheck : Instrumentation() {
                         ended = elapsed()
                     }
                     report("Cloud = ${result.cloud}, final in ${elapsed() - ended} ms, ${result.text.length} characters")
-                    check(result.text.contains("best of times", true))
-                    check(result.text.contains("worst of times", true))
+                    if (vocabularySample) {
+                        val matches = terms.indices.filter {
+                            Regex("(?<!\\w)${Regex.escape(terms[it])}(?!\\w)").containsMatchIn(result.text)
+                        }
+                        report("$test exact vocabulary matches (zero based): $matches")
+                        check(matches.isNotEmpty())
+                    } else {
+                        check(result.text.contains("best of times", true))
+                        check(result.text.contains("worst of times", true))
+                    }
                     check(result.cloud == (test == Test.ONLINE))
                     if (test == Test.DISCONNECT) check(dropped)
                     verifyInsertion(result)
