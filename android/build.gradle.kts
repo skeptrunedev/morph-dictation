@@ -28,6 +28,8 @@ android {
         buildTypes.configureEach { signingConfig = personal }
     }
 
+    testBuildType = providers.gradleProperty("deviceTestBuildType").orElse("debug").get()
+    sourceSets.getByName("androidTest").assets.srcDir(layout.buildDirectory.dir("speechFixture"))
     testOptions.unitTests.isIncludeAndroidResources = true
 
     compileOptions {

@@ -49,6 +49,6 @@ Create the signing key before your first install if you want the debug and relea
 
 ## Test on a phone
 
-With a debug build installed, run `./smoke.sh`. It downloads a public English speech sample and the offline model if missing. It tests local transcription. With a key saved and cloud enabled it also tests Morph, then cuts the app’s connection during a turn to check recovery. The test never opens the microphone.
+Run `./smoke.sh` with a debug or release build installed. The script uses the same build type and signing key as the app. It downloads a public English speech sample and the offline model if missing. It tests local transcription. With a key saved and cloud enabled it also tests Morph, then cuts the app’s connection during a turn to check recovery. Each result goes through the Done button into an isolated Android text field. The test checks that the words appear once. It never opens the microphone.
 
 For a manual check, tap the practice field, tap the FUTO mic, speak and tap **Done**. Check that the words appear once and FUTO returns. Repeat with **On device only** enabled. Test **Cancel** and Android Back separately. Neither should insert text or leave the microphone running.

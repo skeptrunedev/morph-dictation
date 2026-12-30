@@ -39,8 +39,8 @@ class DeviceCheck : Instrumentation() {
                 }
             }
             report("Model installed")
-            val fixture = File(context.noBackupFilesDir, "sample.pcm")
-            val input = ByteBuffer.wrap(fixture.readBytes()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+            val fixture = this.context.assets.open("sample.pcm").use { it.readBytes() }
+            val input = ByteBuffer.wrap(fixture).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
             val tests = if (prefs.hasKey && !prefs.localOnly) Test.entries else listOf(Test.OFFLINE)
             runBlocking(Dispatchers.IO) {
                 for (test in tests) {
@@ -74,6 +74,8 @@ class DeviceCheck : Instrumentation() {
                     check(result.text.contains("worst of times", true))
                     check(result.cloud == (test == Test.ONLINE))
                     if (test == Test.DISCONNECT) check(dropped)
+                    verifyInsertion(result)
+                    report("$test inserted text exactly once")
                 }
             }
             finish(Activity.RESULT_OK, Bundle().apply { putString("result", "PASS") })
