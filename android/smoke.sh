@@ -4,6 +4,11 @@ args=()
 sample=
 while (( $# )); do
     case "$1" in
+        --show-sample)
+            args+=(-e showSample 1)
+            shift
+            continue
+            ;;
         --add-vocabulary)
             encoded=$(base64 < "$2" | tr -d '\n')
             test -n "$encoded"
@@ -13,7 +18,7 @@ while (( $# )); do
             sample=$(realpath "$2")
             args+=(-e vocabularySample 1)
             ;;
-        *) echo "Usage: $0 [--add-vocabulary FILE] [--vocabulary-sample AUDIO]" >&2; exit 2 ;;
+        *) echo "Usage: $0 [--add-vocabulary FILE] [--vocabulary-sample AUDIO [--show-sample]]" >&2; exit 2 ;;
     esac
     shift 2
 done

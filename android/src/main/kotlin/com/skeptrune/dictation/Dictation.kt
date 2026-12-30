@@ -18,6 +18,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicReference
 
 const val SAMPLE_RATE = 16000
 const val FRAME = SAMPLE_RATE / 10
@@ -59,9 +60,14 @@ class Dictation(
             }
         }
         val frames = Channel<ShortArray>(Channel.UNLIMITED)
+        val latestPreview = AtomicReference("")
         val local = async(Dispatchers.Default) {
             try {
-                LocalModel.listen(context, terms, frames) { preview(filenames.format(it)) }
+                LocalModel.listen(context, terms, frames) {
+                    val text = filenames.format(it)
+                    latestPreview.set(text)
+                    preview(text)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -94,7 +100,7 @@ class Dictation(
             val transcript = cloud?.finish()
             if (!transcript.isNullOrBlank()) {
                 local.cancel()
-                Result(filenames.format(transcript), true)
+                Result(filenames.formatCloud(transcript, latestPreview.get()), true)
             } else {
                 val text = local.await() ?: error("Check the offline model in Morph Dictation")
                 Result(filenames.format(text), false)

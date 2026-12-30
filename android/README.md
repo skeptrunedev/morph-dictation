@@ -62,6 +62,6 @@ To add vocabulary from a computer, keep the file outside the repository. Separat
 ./smoke.sh --vocabulary-sample "$HOME/example.wav"
 ```
 
-The second command tests a short clip containing words from the saved list. It reports which entries matched with exact spelling and capitalization by position, starting at zero. Each transcription must match at least one entry. Use synthetic or public audio because the clip goes into the test APK and, when enabled, to Morph. The vocabulary file stays out of both APKs. The import sends its contents as an encoded debugging argument, so keep secrets out of it.
+The second command tests a short clip containing words from the saved list. It reports which entries matched with exact spelling and capitalization by position, starting at zero. Each transcription must match at least one entry. Use synthetic or public audio because the clip goes into the test APK and, when enabled, to Morph. Add `--show-sample` to include the clip’s transcript in the test log when debugging a missed spelling. The vocabulary file stays out of both APKs. The import sends its contents as an encoded debugging argument, so keep secrets out of it.
 
 For a manual check, tap the practice field, tap the FUTO mic, speak and tap **Done**. Check that the words appear once and FUTO returns. Repeat with **On device only** enabled. Test **Cancel** and Android Back separately. Neither should insert text or leave the microphone running.

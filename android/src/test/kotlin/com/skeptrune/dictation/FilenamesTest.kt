@@ -31,6 +31,20 @@ class FilenamesTest {
         assertFalse(files.startsWithDotfile("."))
     }
 
+    @Test fun ambiguousLetterRequiresLocalFilenameAndMatchingContext() {
+        val cloud = "The dot n file goes here."
+        assertEquals("The .env file goes here.", files.formatCloud(cloud, "The .env file"))
+        assertEquals(cloud, files.formatCloud(cloud, ""))
+        assertEquals(cloud, files.formatCloud(cloud, "Another .env file"))
+        assertEquals(cloud, files.formatCloud(cloud, "The .env key"))
+        assertEquals(cloud, files.formatCloud(cloud, "The .env filename"))
+        assertEquals(cloud, files.formatCloud(cloud, "The .gitignore file"))
+        assertEquals(cloud, files.formatCloud(cloud, "The .unknown file"))
+        assertEquals("The dot x file", files.formatCloud("The dot x file", "The .env file"))
+        assertEquals("The .n file", Filenames(listOf(".n", ".env")).formatCloud("The dot n file", "The .env file"))
+        assertEquals("dot n", files.formatCloud("dot n", ".env"))
+    }
+
     @Test fun cloudContextPreservesLeadingDotsWithinTheLimit() {
         assertEquals(listOf("the .env file", "Example", "AGENTS.md"),
             cloudTerms(listOf(".env", "Example", "AGENTS.md")))

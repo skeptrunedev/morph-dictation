@@ -33,7 +33,26 @@ class Filenames(terms: List<String>) {
 
     fun startsWithDotfile(text: String) = text.startsWith('.') && dotfile.matchAt(text, 0)?.value in names
 
+    // A short spoken suffix can lose sounds before "file". Require the same
+    // prefix and following word in the independent preview. Never guess from
+    // a single letter alone or overwrite a filename already recognized.
+    fun formatCloud(text: String, preview: String): String {
+        val formatted = format(text)
+        if (preview.isEmpty() || names.isEmpty()) return formatted
+        return partialFile.replace(formatted) { match ->
+            val prefix = formatted.substring(0, match.range.first)
+            val fragment = match.groupValues[1]
+            names.firstOrNull { name ->
+                name.startsWith('.') && name.length <= 4 && name.contains(fragment, ignoreCase = true) &&
+                    preview.startsWith("$prefix$name", ignoreCase = true) &&
+                    fileWord.matchesAt(preview, prefix.length + name.length)
+            } ?: match.value
+        }
+    }
+
     private companion object {
         val markdown = Regex("""[A-Za-z][A-Za-z0-9_-]*\.md""", RegexOption.IGNORE_CASE)
+        val partialFile = Regex("""\bdot ([a-z])(?= file\b)""", RegexOption.IGNORE_CASE)
+        val fileWord = Regex(""" file\b""", RegexOption.IGNORE_CASE)
     }
 }

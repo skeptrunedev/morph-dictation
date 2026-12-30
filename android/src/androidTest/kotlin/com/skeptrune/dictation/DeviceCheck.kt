@@ -15,11 +15,13 @@ import java.nio.ByteOrder
 class DeviceCheck : Instrumentation() {
     private var additions: String? = null
     private var vocabularySample = false
+    private var showSample = false
 
     override fun onCreate(arguments: Bundle?) {
         super.onCreate(arguments)
         additions = arguments?.getString("addVocabulary")
         vocabularySample = arguments?.getString("vocabularySample") == "1"
+        showSample = arguments?.getString("showSample") == "1"
         start()
     }
 
@@ -88,6 +90,7 @@ class DeviceCheck : Instrumentation() {
                     }
                     report("Cloud = ${result.cloud}, final in ${elapsed() - ended} ms, ${result.text.length} characters")
                     if (vocabularySample) {
+                        if (showSample) report("$test sample: ${result.text}")
                         val matches = terms.indices.filter {
                             Regex("(?<!\\w)${Regex.escape(terms[it])}(?!\\w)").containsMatchIn(result.text)
                         }
