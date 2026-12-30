@@ -173,7 +173,7 @@ open class VoiceService : InputMethodService() {
                 }
                 if (result.text.isBlank()) return@launch problem("No speech detected. Tap the mic to try again.")
                 val text = insertion(result.text, connection.getTextBeforeCursor(1, 0)?.lastOrNull(),
-                    connection.getTextAfterCursor(1, 0)?.firstOrNull())
+                    connection.getTextAfterCursor(1, 0)?.firstOrNull(), turn.filenames.startsWithDotfile(result.text))
                 if (connection.commitText(text, 1)) leave() else problem("Could not insert text in this field.")
             } catch (e: CancellationException) {
                 throw e

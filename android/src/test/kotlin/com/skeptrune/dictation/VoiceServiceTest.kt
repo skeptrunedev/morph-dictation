@@ -127,6 +127,16 @@ class VoiceServiceTest {
         assertEquals(1, keyboard.switches)
     }
 
+    @Test fun dotfileStartsASeparateWordAtTheCursor() {
+        Preferences(keyboard).vocabulary = ".env"
+        keyboard.connection.commitText("Check", 1)
+        start()
+        tap("Done")
+        keyboard.result.complete(Result(".env", false))
+        main.idle()
+        assertEquals("Check .env", keyboard.connection.editable.toString())
+    }
+
     @Test fun cancelDiscardsPendingText() {
         start()
         tap("Cancel")

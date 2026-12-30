@@ -16,6 +16,8 @@ Opening the practice field with your typing keyboard teaches Morph its height. R
 
 Add names and technical terms under **Vocabulary** to help both models spell them. Tap **Done** within five minutes. At five minutes the recording finishes automatically.
 
+For a filename such as `.env` or `README.md`, save the literal name in Vocabulary and say “dot env” or “read me dot M D”. If you dictate a saved filename by itself, the keyboard leaves off the sentence period.
+
 ## Privacy
 
 The app stores the API key encrypted with Android Keystore and keeps recordings in memory. It sends audio and your vocabulary to Morph when cloud transcription is active. Canceling a turn discards the result. Audio already streamed to Morph cannot be recalled.

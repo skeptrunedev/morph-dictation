@@ -38,6 +38,9 @@ class Dictation(
     private val preview: (String) -> Unit
 ) {
     @Volatile var stopped = false
+    private val prefs = Preferences(context)
+    private val terms = prefs.terms
+    val filenames by lazy { Filenames(terms) }
 
     // Both paths consume the same frames. No replay after a disconnect, no
     // file on disk and only one final result, even if Morph replies late.
@@ -55,12 +58,10 @@ class Dictation(
                 audio.close()
             }
         }
-        val prefs = Preferences(context)
-        val terms = prefs.terms
         val frames = Channel<ShortArray>(Channel.UNLIMITED)
         val local = async(Dispatchers.Default) {
             try {
-                LocalModel.listen(context, terms, frames, preview)
+                LocalModel.listen(context, terms, frames) { preview(filenames.format(it)) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -73,7 +74,7 @@ class Dictation(
         val cloud = if (online && !prefs.localOnly && prefs.hasKey) {
             route("Connecting to Morph")
             try {
-                prefs.readKey()?.let { MorphStream(it, terms, route) }
+                prefs.readKey()?.let { MorphStream(it, cloudTerms(terms), route) }
             } catch (_: Exception) {
                 route("On device · Check API key")
                 null
@@ -93,10 +94,10 @@ class Dictation(
             val transcript = cloud?.finish()
             if (!transcript.isNullOrBlank()) {
                 local.cancel()
-                Result(transcript, true)
+                Result(filenames.format(transcript), true)
             } else {
                 val text = local.await() ?: error("Check the offline model in Morph Dictation")
-                Result(text, false)
+                Result(filenames.format(text), false)
             }
         } finally {
             audio.cancel()
