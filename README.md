@@ -1,5 +1,9 @@
 # Morph Dictation
 
+[Android setup](android/README.md) covers FUTO Keyboard, local English dictation with Moonshine and cloud transcription with Morph.
+
+## macOS
+
 Hold-to-talk dictation for macOS. Hold Right Option and talk, and your words type into whatever input has focus as you say them. Let go and the final transcript from Morph's `morph-transcribe` replaces them in place, about 200 ms later.
 
 Codex built this app from the build spec in [Speech to Text on Morph](https://www.morphllm.com/blog/speech-to-text). The same spec builds Windows and Linux versions: copy it from the post or from the [dictation app guide](https://docs.morphllm.com/guides/dictation-app) and paste it into Claude Code, Codex or Cursor.

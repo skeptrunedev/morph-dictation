@@ -1,0 +1,56 @@
+package com.skeptrune.dictation
+
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.Base64
+import java.security.KeyStore
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+class Preferences(context: Context) {
+    private val prefs = context.getSharedPreferences("dictation", Context.MODE_PRIVATE)
+
+    var localOnly: Boolean
+        get() = prefs.getBoolean("localOnly", false)
+        set(value) = prefs.edit().putBoolean("localOnly", value).apply()
+
+    var vocabulary: String
+        get() = prefs.getString("terms", "Morph")!!
+        set(value) = prefs.edit().putString("terms", value).apply()
+
+    val terms get() = vocabulary.split(',', '\n').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+    val hasKey get() = prefs.contains("key")
+
+    private fun secret(): SecretKey {
+        val alias = "morph.dictation"
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(alias, null) as? SecretKey)?.let { return it }
+        val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
+        generator.init(KeyGenParameterSpec.Builder(alias,
+            KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
+        return generator.generateKey()
+    }
+
+    fun saveKey(value: String) {
+        if (value.isBlank()) {
+            check(prefs.edit().remove("key").commit())
+            return
+        }
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, secret())
+        val blob = cipher.iv + cipher.doFinal(value.trim().toByteArray())
+        check(prefs.edit().putString("key", Base64.encodeToString(blob, Base64.NO_WRAP)).commit())
+    }
+
+    fun readKey(): String? {
+        val blob = Base64.decode(prefs.getString("key", null) ?: return null, Base64.NO_WRAP)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, secret(), GCMParameterSpec(128, blob, 0, 12))
+        return String(cipher.doFinal(blob, 12, blob.size - 12), Charsets.UTF_8)
+    }
+}
