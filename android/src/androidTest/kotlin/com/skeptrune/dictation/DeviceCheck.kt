@@ -71,7 +71,7 @@ class DeviceCheck : Instrumentation() {
                     var first = true
                     val turn = Dictation(context, { status ->
                         report("$test ${elapsed()} ms $status")
-                        if (status == "Morph · Cloud") connected.set(true)
+                        if (status == "Codex · Cloud") connected.set(true)
                     }, {
                         if (first && it.isNotBlank()) report("Preview at ${elapsed()} ms")
                         first = false
@@ -82,7 +82,7 @@ class DeviceCheck : Instrumentation() {
                             emit(ShortArray(FRAME).also { input.get(it) })
                             delay(100)
                             if (test == Test.DISCONNECT && connected.get() && !dropped) {
-                                MorphStream.client.dispatcher.cancelAll()
+                                CodexStream.client.dispatcher.cancelAll()
                                 dropped = true
                             }
                         }

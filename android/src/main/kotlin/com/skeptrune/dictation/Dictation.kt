@@ -44,7 +44,7 @@ class Dictation(
     val filenames by lazy { Filenames(terms) }
 
     // Both paths consume the same frames. No replay after a disconnect, no
-    // file on disk and only one final result, even if Morph replies late.
+    // file on disk and only one final result, even if the cloud replies late.
     suspend fun run(
         online: Boolean,
         capture: suspend ((ShortArray) -> Unit) -> Unit
@@ -78,9 +78,9 @@ class Dictation(
             }
         }
         val cloud = if (online && !prefs.localOnly && prefs.hasKey) {
-            route("Connecting to Morph")
+            route("Connecting to Codex")
             try {
-                prefs.readKey()?.let { MorphStream(it, cloudTerms(terms), route) }
+                prefs.readKey()?.let { CodexStream(it, cloudTerms(terms), route) }
             } catch (_: Exception) {
                 route("On device · Check API key")
                 null

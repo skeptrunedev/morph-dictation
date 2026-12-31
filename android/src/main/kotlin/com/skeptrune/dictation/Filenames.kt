@@ -2,7 +2,7 @@ package com.skeptrune.dictation
 
 private val dotfile = Regex("""\.[A-Za-z][A-Za-z0-9_-]*""")
 
-// Morph trims punctuation from the ends of each hint. Keep the leading
+// Cloud models trim punctuation from the ends of each hint. Keep the leading
 // period inside a phrase. Moonshine receives the original spelling.
 fun cloudTerms(terms: List<String>) = terms.map { if (dotfile.matches(it)) "the $it file" else it }
 

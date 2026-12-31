@@ -1,6 +1,6 @@
 # Morph Dictation
 
-[Android setup](android/README.md) covers FUTO Keyboard, local English dictation with Moonshine and cloud transcription with Morph.
+[Android setup](android/README.md) covers FUTO Keyboard, local English dictation with Moonshine and cloud transcription with Codex through the CLI proxy.
 
 ## macOS
 
