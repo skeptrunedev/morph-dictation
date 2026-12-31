@@ -16,7 +16,7 @@ fun vocabularyTerms(value: String) =
 fun validVocabulary(value: String): Boolean {
     if (value.any { it == '<' || it == '>' || (it.isISOControl() && it != '\n') }) return false
     val terms = vocabularyTerms(value)
-    // Cloud vocabulary counts context after joining terms with a comma and space.
+    // Morph counts the context after joining keyterms with a comma and space.
     return terms.size <= 100 && cloudTerms(terms).joinToString(", ").length <= 2000
 }
 

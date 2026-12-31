@@ -82,7 +82,7 @@ class SettingsActivity : Activity() {
             isChecked = prefs.localOnly
             setOnCheckedChangeListener { _, value -> prefs.localOnly = value }
         }, 16)
-        stack.row(label("When off, Codex receives audio through the CLI proxy over a working connection. Moonshine previews English on your phone and finishes if the connection drops. Recordings are never saved.", 15, muted))
+        stack.row(label("When off, Morph receives audio over a working connection. Moonshine previews English on your phone and finishes if the connection drops. Recordings are never saved.", 15, muted))
         offline = label("Checking offline model…", 15, mint)
         stack.row(offline, 16)
         download = action("Download English · 269 MB", true) { install() }.apply { visibility = View.GONE }
@@ -101,7 +101,7 @@ class SettingsActivity : Activity() {
             stack.row(label("In FUTO, turn on the first switch to use an external voice app.", 15, muted), 10)
         }
 
-        stack.row(label("CLI proxy API key", 20, white, true), 24)
+        stack.row(label("Morph API key", 20, white, true), 24)
         key = field("").apply {
             isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
@@ -113,7 +113,7 @@ class SettingsActivity : Activity() {
         }), 12)
 
         stack.row(label("Vocabulary", 20, white, true), 24)
-        stack.row(label("Separate names and terms with commas or new lines. Moonshine uses these on your phone. Codex receives them as a prompt during cloud dictation.", 15, muted), 6)
+        stack.row(label("Separate names and terms with commas or new lines. Moonshine uses these on your phone. Morph receives them during cloud dictation.", 15, muted), 6)
         val terms = field("Names and terms").apply { setText(prefs.vocabulary) }
         stack.row(terms, 12)
         stack.row(action("Save vocabulary") {
